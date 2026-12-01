@@ -316,6 +316,49 @@ class TestNationalLibraryClient:
         assert raw.status_code == 200
         # The payload has only <em> fragment - locator parsing is separate
 
+    async def test_content_fragments_uses_live_contract_parameters(self):
+        observed: list[dict[str, str]] = []
+
+        async def strict_endpoint(request: httpx.Request) -> httpx.Response:
+            params = dict(request.url.params)
+            observed.append(params)
+            if ("q" not in params or "fragments" not in params
+                    or "query" in params or "maxPages" in params):
+                return httpx.Response(400, json={"error": "unsupported fragment query"})
+            return httpx.Response(200, json={
+                "contentFragments": [{
+                    "pageid": "URN:NBN:no-nb_digavis_test_20200101_0001_0007",
+                    "text": "... <em>Stortinget</em> ...",
+                }]
+            })
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(strict_endpoint)) as http:
+            adapter = NationalLibraryClient(client=http)
+            raw = await adapter.content_fragments(
+                "URN:NBN:no-nb_digavis_test_20200101_0001",
+                "Stortinget", frag_size=123, max_pages=7
+            )
+        assert observed == [{"q": "Stortinget", "fragments": "7", "fragSize": "123"}]
+        pages = parse_content_fragments(
+            raw.payload, item_id="URN:NBN:no-nb_digavis_test_20200101_0001",
+            query="Stortinget"
+        )
+        assert len(pages) == 1
+        assert pages[0].page_number == 7
+        assert not hasattr(pages[0], "text")
+
+    def test_fragment_page_number_requires_exact_item_prefix(self):
+        item = "URN:NBN:issue_0012"
+        pages = parse_content_fragments({
+            "contentFragments": [
+                {"pageid": item + "_0006", "text": "<em>x</em>"},
+                {"pageid": "URN:NBN:other_0012_0007", "text": "<em>x</em>"},
+                {"pageid": item + "_20201212_0008", "text": "<em>x</em>"},
+                {"pageid": item + "_0000", "text": "<em>x</em>"},
+            ]
+        }, item_id=item, query="test")
+        assert [p.page_number for p in pages] == [6, None, None, None]
+
     async def test_iiif_search_returns_xywh(self, client):
         raw = await client.iiif_search("URN:NBN:test", "Maylen Sorkness Andersen")
         assert raw.status_code == 200

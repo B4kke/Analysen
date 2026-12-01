@@ -168,6 +168,22 @@ def _fragment_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
+def _page_number_from_item_urn(page_urn: str, item_id: str) -> int | None:
+    """Recover page ordinal only from a strict item-URN suffix.
+
+    Fragment pageid can omit pageNumber. Do not infer from arbitrary trailing
+    digits (which may encode issue dates or unrelated identifiers): the page
+    URN must equal `<exact item id>_<positive decimal page index>`.
+    """
+    if not page_urn.startswith(item_id + "_"):
+        return None
+    suffix = page_urn[len(item_id) + 1:]
+    if not re.fullmatch(r"[0-9]{1,6}", suffix):
+        return None
+    ordinal = int(suffix)
+    return ordinal if ordinal > 0 else None
+
+
 def parse_content_fragments(
     payload: dict[str, Any],
     *,
@@ -201,6 +217,8 @@ def parse_content_fragments(
         page_number = _coerce_page_number(
             _first_present(entry, "page", "pageNumber", "page_number", "side", "n")
         )
+        if page_number is None:
+            page_number = _page_number_from_item_urn(page_urn_str, cleaned_item)
         locators.append(
             NBPageLocator(
                 item_id=cleaned_item,

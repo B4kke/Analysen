@@ -409,7 +409,13 @@ class NationalLibraryClient:
         frag_size: int = DEFAULT_FRAG_SIZE,
         max_pages: int = DEFAULT_MAX_PAGES,
     ) -> NBRawResponse:
-        """Fetch content fragments as page locators (never article text)."""
+        """Fetch bounded content fragments (locators, never article text).
+
+        NB's wire contract is q / fragments / fragSize. The historical
+        query / maxPages parameters returned HTTP 400 in the live probe.
+        ``max_pages`` bounds fragment requests; distinct pages are deduped
+        separately by the caller. Never send an unsupported maxPages key.
+        """
         cleaned_item = (item_id or "").strip()
         cleaned_query = (query or "").strip()
         if not cleaned_item:
@@ -421,9 +427,9 @@ class NationalLibraryClient:
         return await self._get_json(
             f"{self.catalog_base_url}/items/{cleaned_item}/contentfragments",
             params={
-                "query": cleaned_query,
+                "q": cleaned_query,
+                "fragments": bounded_pages,
                 "fragSize": bounded_frag,
-                "maxPages": bounded_pages,
             },
         )
 

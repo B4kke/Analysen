@@ -472,3 +472,9 @@ External NB/model boundary kan fakes i E2E. Database, repositories, research-loo
 Native OCR: `python -m scripts.nb_native_ocr_smoke` (Linux, Tesseract + nor traineddata, DejaVuSans). Separate workflow uses actual OCR on synthetic public-document imagery and asserts byte hashes, exact stored crop pixels, local text validation and exclusion of an unrelated region. Crop OCR uses grayscale/autocontrast and PSM 6; full page uses PSM 3. Source pixels remain unchanged. OCR mean confidence is a diagnostic of character recognition, never factual or identity confidence. Diagnostic nb_probe only downloads images with explicit reuse permission and no longer prints fragment or concordance text.
 
 Separate NB-only live verification: `python -m scripts.nb_live_document_smoke`. Bounded institutional-topic search (2 issues, 2 pages), checks Catalog, contentfragments, IIIF and page correlation. At most one image fetch, only if search and fresh identity-matched detail metadata explicitly permit reuse. Does not persist or print original content. Boolean flags distinguish real locator verification, image retrieval and OCR crop verification; no permitted image means unverified image/crop rather than success. Fixture CI and native OCR gate remain independent.
+
+
+### Live-kontrakt: Contentfragments (2026-12-01)
+- NB sin HTTP-kontrakt er `q`, `fragments`, `fragSize` ved `/catalog/v1/items/{id}/contentfragments`; tidligere `query`/`maxPages` gav HTTP 400 (verifisert i GitHub Actions 2026-11-21). Kilde: offisiell katalog-OpenAPI og NBs DHLAB-eksempel.
+- `fragments` er antall tekstsnutter, ikke antall forskjellige sider. Applikasjonen dedupliserer på `pageid` og tar et separat sidebudsjett. Selve snippet-teksten regnes aldri som artikkeltekst.
+- Hvis `pageNumber` mangler, utled ordinal kun fra eksakt `item_id + '_' + sidetall`. Alle andre URN-formater gir uavklart sidetall og skal ikke gjette ved IIIF-korrelasjon.

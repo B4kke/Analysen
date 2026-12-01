@@ -77,8 +77,10 @@ async def run() -> dict[str, Any]:
             anchors = []
             try:
                 async with asyncio.timeout(25):
+                    # Request enough snippets to find MAX_PAGES distinct pages.
+                    # fragments is NOT a server-side page-count parameter.
                     raw = await client.content_fragments(
-                        candidate.item_id, QUERY, max_pages=MAX_PAGES
+                        candidate.item_id, QUERY, max_pages=MAX_PAGES * 5
                     )
                 pages = parse_content_fragments(
                     raw.payload, item_id=candidate.item_id, query=QUERY, max_pages=MAX_PAGES

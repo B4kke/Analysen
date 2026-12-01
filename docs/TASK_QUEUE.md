@@ -402,3 +402,10 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Avhenger av:** AQ-047
 **Leveranse:** Separate native Norwegian OCR smoke plus NB-only live Catalog/fragment/IIIF/page correlation checks with explicit reuse gate. Diagnostic counts only; do not equate locator access to actual reusable full article.
 **Acceptance:** Fixture CI, native OCR smoke, positive page correlation on a public institutional topic; actual licensed image and crop result explicitly recorded if available. No false pass for unreadable or unlicensed material.
+
+
+### AQ-049 — Live contentfragments kontrakt og sikker korrelasjon
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** `q/fragments/fragSize` for NB, typeriktig sidebudsjett, verifiserbar URN-bundet page ordinal, regresjon mot HTTP 400.
+**Acceptance:** GitHub full CI grønn; NB live contract returnerer vellykket fragment-kall og side-korrelasjon for offentlig institusjon uten nettverks-/copyright-omgåelse.
