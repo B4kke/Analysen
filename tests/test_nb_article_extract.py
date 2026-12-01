@@ -807,3 +807,69 @@ def test_weak_layout_uses_anchor_only_fallback():
     )
     assert region.y + region.h < 500
     assert region.x + region.w < 600
+
+
+@pytest.mark.asyncio
+async def test_scaled_crop_reprojects_exact_iiif_anchor_and_preserves_source(monkeypatch):
+    import uuid
+
+    from apps.api.app.services.executors import nb_media as executor
+    from apps.api.app.services.executors.nb_media import NBAccessVerdict
+
+    evidence_id, document_id = uuid.uuid4(), uuid.uuid4()
+    captured = {}
+
+    async def fake_persist(_session, _investigation_id, **kwargs):
+        captured.update(kwargs)
+        return document_id, evidence_id
+
+    monkeypatch.setattr(executor, "_persist_crop_document", fake_persist)
+    monkeypatch.setattr(
+        executor, "store_raw_bytes",
+        lambda payload: (hashlib.sha256(payload).hexdigest(), "synthetic-key")
+    )
+    verdict = NBAccessVerdict(
+        access_class="PUBLIC_REUSE", allow_page_fetch=True, allow_derived_crop=True,
+    )
+    result = await executor._extract_and_persist_crop(
+        object(), uuid.uuid4(),
+        item_id="937826f97d8d9b80491d69c40f9753a2",
+        issue_urn="URN:NBN:synthetic",
+        page_urn="URN:NBN:synthetic_0001", page_number=1,
+        publication="Syntetisk", issued_at="1881-04-04", source_url=None,
+        query="Maylen Sorkness Andersen",
+        anchors=["xywh=400,240,480,80"],
+        page_bytes=_synthetic_page(400, 300),
+        canvas_size=(1600, 1200),
+        verdict=verdict, upstream_license=None,
+        page_ocr_fn=lambda _page: [_word("Maylen", 100, 60)],
+        crop_ocr_fn=lambda _crop: [
+            _word("Maylen", 5, 5),
+            _word("Sorkness", 70, 5),
+            _word("Andersen", 150, 5),
+        ],
+    )
+    assert result[0] == document_id
+    assert result[2] == evidence_id
+    assert captured["anchors"] == ["xywh=400,240,480,80"]
+    region = captured["extraction"].region
+    assert region.anchor_xywh == "xywh=100,60,120,20"
+    assert region.canvas_width == 1600
+    assert region.canvas_height == 1200
+
+
+@pytest.mark.asyncio
+async def test_scaled_fetch_rechecks_rights_before_network():
+    from apps.api.app.services.executors.nb_media import (
+        NBAccessVerdict, NBPageFetchDenied, fetch_permitted_scaled_image,
+    )
+
+    class ForbiddenFetcher:
+        async def fetch_scaled_page_image(self, *args):
+            pytest.fail("No request is allowed for a denied source")
+
+    with pytest.raises(NBPageFetchDenied):
+        await fetch_permitted_scaled_image(
+            ForbiddenFetcher(), NBAccessVerdict(allow_page_fetch=False),
+            "937826f97d8d9b80491d69c40f9753a2", "URN:NBN:synthetic_0001",
+        )

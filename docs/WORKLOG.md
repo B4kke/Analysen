@@ -94,3 +94,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — AQ-054 live-kontrakten prøver nå skalert raster bare etter eksplisitt image_too_large; rapporterer original/transformert ankerantall og status, og sammenligner aldri 1800 px med original full-resolution-kilde uten manifesttransform. Kildekontrakttester med MockTransport dekker positiv skalert respons og avvist fremmed canvas.
 
 - 2026-12-01 — CI QA: korrigert Ruff-isort på geometry tests, import av NBMediaClientAdapter i skalert-mock, negative kodekontrakttester. Oppdaterte kliniske testkrav uten å hevde live-bilde verifisert.
+
+- 2026-12-01 — La til scaled image negative/positive regressjoner: kildeanker vs rasteranker og canvas-data i belegg, rettighetsnekt før nettverk, avvikende resized aspect ratio.

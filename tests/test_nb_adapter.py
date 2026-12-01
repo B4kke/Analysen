@@ -896,3 +896,41 @@ async def test_scaled_iiif_rejects_missing_manifest_canvas_before_image(monkeypa
             await adapter.fetch_scaled_page_image(item, "URN:NBN:missing")
     assert exc.value.code == "canvas_geometry_unavailable"
     assert len(called) == 1
+
+
+@pytest.mark.asyncio
+async def test_scaled_iiif_bad_aspect_ratio_fails_closed(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from apps.api.app.sources import national_library
+
+    item = "937826f97d8d9b80491d69c40f9753a2"
+    page = "URN:NBN:synthetic_001"
+    canvas = f"https://api.nb.no/catalog/v1/iiif/{item}/canvas/{page}"
+    payload = {"sequences": [{"canvases": [
+        {"@id": canvas, "width": 4000, "height": 6000}
+    ]}]}
+    data = io.BytesIO()
+    Image.new("RGB", (1800, 2000), "white").save(data, format="PNG")
+
+    async def allow_public_url(_url: str) -> None:
+        return None
+
+    monkeypatch.setattr(national_library, "validate_public_http_url", allow_public_url)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/manifest"):
+            return httpx.Response(200, json=payload)
+        return httpx.Response(
+            200, headers={"content-type": "image/png"}, content=data.getvalue()
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        adapter = NBMediaClientAdapter(
+            NationalLibraryClient(client=http, iiif_image_base_url="https://resolver.test")
+        )
+        with pytest.raises(NBClientError) as exc:
+            await adapter.fetch_scaled_page_image(item, page)
+    assert exc.value.code == "invalid_scaled_image"
