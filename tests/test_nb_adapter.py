@@ -934,3 +934,70 @@ async def test_scaled_iiif_bad_aspect_ratio_fails_closed(monkeypatch):
         with pytest.raises(NBClientError) as exc:
             await adapter.fetch_scaled_page_image(item, page)
     assert exc.value.code == "invalid_scaled_image"
+
+
+
+@pytest.mark.asyncio
+async def test_iiif_native_region_returns_precise_canvas_pixels(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from apps.api.app.sources import national_library
+
+    item = "937826f97d8d9b80491d69c40f9753a2"
+    page = "URN:NBN:synthetic_0001"
+    uri = f"https://api.nb.no/catalog/v1/iiif/{item}/canvas/{page}"
+    manifest = {"sequences": [{"canvases": [
+        {"@id": uri, "width": 4000, "height": 6000}
+    ]}]}
+    data = io.BytesIO()
+    Image.new("RGB", (1600, 1600), "white").save(data, "PNG")
+    requested = []
+
+    async def allow_public(_url: str) -> None:
+        return None
+
+    monkeypatch.setattr(national_library, "validate_public_http_url", allow_public)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        if request.url.path.endswith("/manifest"):
+            return httpx.Response(200, json=manifest)
+        if "/full/0/default.jpg" in request.url.path:
+            return httpx.Response(
+                200, headers={"content-type": "image/png"}, content=data.getvalue()
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        adapter = NBMediaClientAdapter(
+            NationalLibraryClient(client=http, iiif_image_base_url="https://resolver.test")
+        )
+        roi = await adapter.fetch_anchored_page_region(
+            item, page, ["xywh=1200,2800,120,30"]
+        )
+    assert (roi.source_x, roi.source_y) == (460, 2015)
+    assert (roi.raster_width, roi.raster_height) == (1600, 1600)
+    assert requested[1].endswith(
+        f"/{page}/460,2015,1600,1600/full/0/default.jpg"
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_iiif_region_never_fetches_image_with_wrong_canvas():
+    item = "937826f97d8d9b80491d69c40f9753a2"
+    calls = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, json={"sequences": [{"canvases": []}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        adapter = NBMediaClientAdapter(NationalLibraryClient(client=http))
+        with pytest.raises(NBClientError) as exc:
+            await adapter.fetch_anchored_page_region(
+                item, "URN:NBN:unmatched", ["xywh=100,100,40,20"]
+            )
+    assert exc.value.code == "canvas_geometry_unavailable"
+    assert len(calls) == 1

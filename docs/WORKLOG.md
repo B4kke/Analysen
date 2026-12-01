@@ -98,3 +98,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — La til scaled image negative/positive regressjoner: kildeanker vs rasteranker og canvas-data i belegg, rettighetsnekt før nettverk, avvikende resized aspect ratio.
 
 - 2026-12-01 — La til manifest-bundet native ROI i NB adapter og begrenset live-test: 1600×1600 kildepiksler, nøyaktig xywh offset, streng responsdimensjon, sekundær scaled fallback. Ingen original helside beholdes. Live akseptanse av ROI avventes.
+
+- 2026-12-01 — AQ-055 lagt til både ren geometri/coordinate translation test og MockTransport-tests for native IIIF ROI med 1600×1600 raster. Avvisning av ikke-matchende manifest stopper alle image-GET-kall.

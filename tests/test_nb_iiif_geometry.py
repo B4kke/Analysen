@@ -1,7 +1,9 @@
 from apps.api.app.services.nb_iiif_geometry import (
     CanvasGeometry,
+    local_native_region,
     manifest_canvas_geometry,
     project_anchors,
+    translate_native_region_anchors,
 )
 
 ITEM = "937826f97d8d9b80491d69c40f9753a2"
@@ -55,3 +57,25 @@ def test_manifest_rejects_malformed_collection_types():
         {"items": {"id": CANVAS, "width": 10, "height": 10}},
     ):
         assert manifest_canvas_geometry(bad, item_id=ITEM, page_urn=URN) is None
+
+
+
+def test_native_iiif_region_keeps_exact_canvas_offset():
+    canvas = CanvasGeometry(5841, 8337)
+    roi = local_native_region(
+        ["xywh=1200,2800,120,30"], canvas=canvas
+    )
+    assert roi == (460, 2015, 1600, 1600)
+    assert translate_native_region_anchors(
+        ["xywh=1200,2800,120,30", "xywh=5000,5000,20,20"],
+        x0=roi[0], y0=roi[1], width=roi[2], height=roi[3],
+    ) == ["xywh=740,785,120,30"]
+
+
+def test_native_region_rejects_unknown_canvas_and_invalid_anchor():
+    canvas = CanvasGeometry(4000, 6000)
+    assert local_native_region(["xywh=5000,5000,20,20"], canvas=canvas) is None
+    assert local_native_region(["xywh=40,30,20,20"], canvas=canvas, max_edge=4000) is None
+    assert translate_native_region_anchors(
+        ["xywh=10,10,20,20"], x0=500, y0=600, width=600, height=600,
+    ) == []
