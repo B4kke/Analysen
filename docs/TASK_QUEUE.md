@@ -409,3 +409,10 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Prioritet:** P0
 **Leveranse:** `q/fragments/fragSize` for NB, typeriktig sidebudsjett, verifiserbar URN-bundet page ordinal, regresjon mot HTTP 400.
 **Acceptance:** GitHub full CI grønn; NB live contract returnerer vellykket fragment-kall og side-korrelasjon for offentlig institusjon uten nettverks-/copyright-omgåelse.
+
+
+### AQ-050 — OCR-basert kolonneavgrensning
+**Status:** IN_PROGRESS
+**Prioritet:** P1
+**Leveranse:** Deterministisk, konservativ segmentering av kolonnelokale avissnitt og validering med syntetisk tospaltet side; fallback når layout ikke kan fastslås.
+**Acceptance:** Native OCR og full CI, ingen tekst fra nabospalte; ingen automatisk klassifisering som full artikkel.

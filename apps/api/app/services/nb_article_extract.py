@@ -35,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from apps.api.app.domain.nb_media import NBTextAvailability
 from apps.api.app.services.nb_article_locator import parse_xywh
+from apps.api.app.services.nb_column_layout import find_local_column_context
 
 
 class NBExtractedArticle(BaseModel):
@@ -578,6 +579,16 @@ def find_article_region(
     y0 = max(0, seed_y - int(seed_h * _REGION_EXPAND_UP_RATIO))
     x1 = min(page_width, seed_x + seed_w + int(seed_w * _REGION_EXPAND_RIGHT_RATIO))
     y1 = min(page_height, seed_y + seed_h + int(seed_h * _REGION_EXPAND_DOWN_RATIO))
+    # Use consistent OCR line alignment to include adjacent context in one
+    # column. Never assume the entire article was recovered, and fall back
+    # to the original anchor-only crop if layout evidence is insufficient.
+    if valid_anchors:
+        column_box = find_local_column_context(
+            words, valid_anchors[0], page_width=page_width, page_height=page_height
+        )
+        if column_box is not None:
+            lx, ly, lw, lh = column_box
+            x0, y0, x1, y1 = lx, ly, lx + lw, ly + lh
     region_w, region_h = x1 - x0, y1 - y0
     if region_w < 1 or region_h < 1:
         raise NBExtractError("invalid_geometry", "expanded article region is empty")

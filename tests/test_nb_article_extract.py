@@ -774,3 +774,36 @@ def test_page_pixel_budget_before_ocr(monkeypatch):
     with pytest.raises(NBExtractError) as exc:
         page_image_size(_synthetic_page(20, 20))
     assert exc.value.code == "image_too_large"
+
+
+def test_multiline_column_context_includes_nearby_rows_but_not_other_articles():
+    page_words: list[NBOcrWord] = []
+    for y in (260, 290, 320, 350, 380):
+        page_words.extend([_word("Sol", 115, y), _word("plan", 195, y)])
+        page_words.extend([_word("Fremmed", 645, y), _word("nyhet", 725, y)])
+    # A separate article below the whitespace gap must not be captured.
+    page_words.extend([_word("Nyhet", 115, 570), _word("annen", 195, 570)])
+    region = find_article_region(
+        parent_page_urn="URN:NBN:synthetic:page1",
+        page_width=1000,
+        page_height=1200,
+        anchor_xywh=["xywh=115,320,140,20"],
+        ocr_words=page_words,
+        target_expression="Sol plan",
+    )
+    assert region.y <= 260
+    assert region.y + region.h >= 398
+    assert region.x + region.w < 600
+    assert region.y + region.h < 500
+
+
+def test_weak_layout_uses_anchor_only_fallback():
+    region = find_article_region(
+        parent_page_urn="URN:NBN:synthetic:page1",
+        page_width=1000, page_height=1200,
+        anchor_xywh=["xywh=120,320,70,16"],
+        ocr_words=[_word("Enkelt", 120, 320)],
+        target_expression="Enkelt",
+    )
+    assert region.y + region.h < 500
+    assert region.x + region.w < 600

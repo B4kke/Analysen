@@ -478,3 +478,7 @@ Separate NB-only live verification: `python -m scripts.nb_live_document_smoke`. 
 - NB sin HTTP-kontrakt er `q`, `fragments`, `fragSize` ved `/catalog/v1/items/{id}/contentfragments`; tidligere `query`/`maxPages` gav HTTP 400 (verifisert i GitHub Actions 2026-11-21). Kilde: offisiell katalog-OpenAPI og NBs DHLAB-eksempel.
 - `fragments` er antall tekstsnutter, ikke antall forskjellige sider. Applikasjonen dedupliserer på `pageid` og tar et separat sidebudsjett. Selve snippet-teksten regnes aldri som artikkeltekst.
 - Hvis `pageNumber` mangler, utled ordinal kun fra eksakt `item_id + '_' + sidetall`. Alle andre URN-formater gir uavklart sidetall og skal ikke gjette ved IIIF-korrelasjon.
+
+
+### AQ-050 — Kolonnelokal kontekstekstraksjon
+OCR-ord grupperes i horisontale linjer etter baseline og splittes på store mellomrom. Et eksakt IIIF-anker velger linje i et fast horisontalt nabolag; bare nabobaselinjer med forankret overlapp og begrenset vertikal avstand kan legges til. Kryssing til nabospalte, store blankrom, ustabile eller for vide regioner avvises. Maks 14 linjer og 40 % sidehøyde. Resultatet er fortsatt `PARTIAL_CONTEXT`, aldri komplett artikkel.
