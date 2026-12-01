@@ -7,7 +7,8 @@ Unrelated page regions, photographs and text across columns are excluded.
 
 from dataclasses import dataclass
 from statistics import median
-from typing import Protocol, Sequence
+from collections.abc import Sequence
+from typing import Protocol
 
 
 class WordBox(Protocol):
@@ -69,7 +70,7 @@ def find_local_column_context(
     nearby = [
         word for word in words[:30_000]
         if word.h > 0 and word.w > 0
-        and 0 <= word.x and 0 <= word.y
+        and word.x >= 0 and word.y >= 0
         and word.x + word.w <= page_width
         and word.y + word.h <= page_height
         and abs(word.x + word.w / 2 - anchor_center_x) < page_width * 0.23
