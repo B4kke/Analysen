@@ -106,3 +106,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — Negative/positive tests for native IIIF region provenance: preserve original source xywh, exact raster-local xywh, original canvas, ROI origin; denial blocks network.
 
 - 2026-12-01 — Styrket NB-evidens: eksplisitt `source_crop` i originale canvas-piksler for native ROI, kontrollert kildegeometri og regresjon for ugyldige offset-/crop-data. Originalankere beholdes urørt; skalert raster får ikke falsk eksakt originalutsnitt.
+
+- 2026-12-01 — Integrasjonstest på ekte isolert PostgreSQL for native IIIF ROI: originalanker, rasteranker, original canvas, ROI-offset og absolutt source_crop sammenlignes mellom Document/Evidence og strukturerte bevisverdier.

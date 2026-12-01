@@ -1166,3 +1166,89 @@ async def test_media_identity_match_bridges_to_verified_claim(nb_pipeline_client
     assert stored_state == "MATCH"
     assert stored_claim["predicate"] == "media_mention"
     assert stored_claim["status"] == "SUPPORTED"
+
+
+
+async def test_native_roi_evidence_links_absolute_canvas_crop_in_postgres(
+    nb_pipeline_client,
+) -> None:
+    """Native IIIF ROI source coordinates survive real Document/Evidence writes."""
+    import io
+
+    from PIL import Image
+
+    from apps.api.app.services.executors import nb_media as executor
+    from apps.api.app.services.executors.nb_media import NBAccessVerdict
+    from apps.api.app.services.nb_article_extract import NBOcrWord
+
+    http, created, factory = nb_pipeline_client
+    case_id = await _create_company(http, created, name="Syntetisk kildeprovenance AS")
+    buffer = io.BytesIO()
+    Image.new("RGB", (400, 300), color="white").save(buffer, format="PNG")
+
+    def page_ocr(_raw: bytes) -> list[NBOcrWord]:
+        return [
+            NBOcrWord(text="Sol", x=100, y=40, w=40, h=18, confidence=95.0),
+            NBOcrWord(text="plan", x=180, y=40, w=70, h=18, confidence=95.0),
+        ]
+
+    def crop_ocr(_raw: bytes) -> list[NBOcrWord]:
+        return [
+            NBOcrWord(text="Sol", x=5, y=5, w=40, h=18, confidence=95.0),
+            NBOcrWord(text="plan", x=85, y=5, w=70, h=18, confidence=95.0),
+        ]
+
+    async with factory() as session:
+        document_id, excerpt, evidence_id = await executor._extract_and_persist_crop(
+            session, uuid.UUID(case_id),
+            item_id=PERMITTED_ITEM_ID,
+            issue_urn="URN:NBN:synthetic",
+            page_urn=PERMITTED_PAGE_URN,
+            page_number=1,
+            publication="Syntetisk",
+            issued_at="1881-04-04",
+            source_url=f"https://api.nb.no/catalog/v1/items/{PERMITTED_ITEM_ID}",
+            query="Sol plan",
+            anchors=["xywh=400,240,120,20"],
+            page_bytes=buffer.getvalue(),
+            verdict=NBAccessVerdict(
+                access_class="PUBLIC_REUSE",
+                license_code="CC0",
+                allow_page_fetch=True,
+                allow_derived_crop=True,
+                allow_report_embed=True,
+            ),
+            upstream_license=None,
+            canvas_size=(1600, 1200),
+            native_region=(300, 200, 400, 300),
+            page_ocr_fn=page_ocr,
+            crop_ocr_fn=crop_ocr,
+        )
+        assert document_id is not None and evidence_id is not None
+        assert excerpt and "Sol" in excerpt
+        await session.commit()
+
+    async with factory() as session:
+        row = (
+            await session.execute(
+                text("SELECT locator, structured_value FROM evidence WHERE id = :id"),
+                {"id": evidence_id},
+            )
+        ).mappings().one()
+        locator = row["locator"]
+        assert locator["xywh"] == ["xywh=400,240,120,20"]
+        assert locator["raster_anchor"] == "xywh=100,40,120,20"
+        assert locator["page_image_type"] == "native_iiif_region"
+        assert locator["source_canvas"] == {"width": 1600, "height": 1200}
+        assert locator["native_region_origin"] == {"x": 300, "y": 200}
+        crop = locator["crop"]
+        source_crop = locator["source_crop"]
+        assert source_crop == {
+            "x": crop["x"] + 300,
+            "y": crop["y"] + 200,
+            "w": crop["w"],
+            "h": crop["h"],
+        }
+        assert row["structured_value"]["source_crop"] == source_crop
+        assert source_crop["x"] + source_crop["w"] <= 1600
+        assert source_crop["y"] + source_crop["h"] <= 1200
