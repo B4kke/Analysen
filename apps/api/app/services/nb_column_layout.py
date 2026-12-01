@@ -5,9 +5,9 @@ It returns one column-local excerpt when enough positioned OCR lines agree.
 Unrelated page regions, photographs and text across columns are excluded.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from statistics import median
-from collections.abc import Sequence
 from typing import Protocol
 
 

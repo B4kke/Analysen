@@ -12,9 +12,8 @@ All functions are pure (no network, no LLM), bounded, and deduplicating.
 """
 
 import re
-from urllib.parse import unquote, urlsplit
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from apps.api.app.domain.nb_media import (
     NBConcreteConcordance,

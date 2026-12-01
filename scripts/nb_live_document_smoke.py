@@ -19,9 +19,9 @@ from apps.api.app.services.nb_article_extract import (
 from apps.api.app.services.nb_article_locator import (
     match_page_anchors,
     parse_canvas_reference,
-    parse_nb_iiif_canvas_identity,
     parse_content_fragments,
     parse_iiif_anchors,
+    parse_nb_iiif_canvas_identity,
 )
 from apps.api.app.sources.national_library import (
     NationalLibraryClient,
