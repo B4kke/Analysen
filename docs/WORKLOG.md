@@ -108,3 +108,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — Styrket NB-evidens: eksplisitt `source_crop` i originale canvas-piksler for native ROI, kontrollert kildegeometri og regresjon for ugyldige offset-/crop-data. Originalankere beholdes urørt; skalert raster får ikke falsk eksakt originalutsnitt.
 
 - 2026-12-01 — Integrasjonstest på ekte isolert PostgreSQL for native IIIF ROI: originalanker, rasteranker, original canvas, ROI-offset og absolutt source_crop sammenlignes mellom Document/Evidence og strukturerte bevisverdier.
+
+- 2026-12-01 — ReportDocument / Next.js: eksakte originalcanvas-koordinater og OCR-diagnostikk fra NB evidence locator til mediekort, typesikre valgfrie felt, streng inputvalidering og ingen data fra ikke-NB belegg. PostgreSQL- og unit-regresjoner.

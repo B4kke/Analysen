@@ -42,6 +42,10 @@ class ReportCitation(BaseModel):
     url: str | None = None
     fetched_at: datetime | None = None
     sha256: str | None = None
+    # Only a verified native IIIF ROI may expose exact canvas coordinates.
+    source_crop: dict[str, int] | None = None
+    # OCR engine diagnostic, never evidentiary certainty.
+    ocr_confidence: float | None = Field(default=None, ge=0, le=100)
 
 
 class ReportFinding(BaseModel):

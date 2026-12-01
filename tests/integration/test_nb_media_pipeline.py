@@ -742,6 +742,8 @@ async def test_permitted_crop_links_mention_evidence_and_report_citation(
     assert citation.url == f"https://api.nb.no/catalog/v1/items/{PERMITTED_ITEM_ID}"
     assert citation.excerpt is not None and "Maylen" in citation.excerpt
     assert citation.sha256 is not None
+    assert citation.source_crop is None  # Full-size test page, no native-ROI origin.
+    assert citation.ocr_confidence == 95.0
 
     image_response = await http.get(
         f"/api/v1/investigations/{investigation_id}/media/image/{document_id}"

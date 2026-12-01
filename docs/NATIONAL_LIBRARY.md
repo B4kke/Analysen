@@ -515,3 +515,7 @@ IIIF Image API 2.x støtter `/{x},{y},{w},{h}/full/0/default.jpg`. En ny bounded
 
 ### Eksakt kildeutsnitt på original canvas
 `nb_article_crop`-belegget lagrer nå både `crop` (posisjon i hentet ROI-raster) og `source_crop` (absolutt posisjon på originalens canvas), beregnet kun for dokumentert **native, u-skalert** ROI. Ugyldig/geometrisk inkonsistent relasjon blokkerer lagring. For skalert helside settes `source_crop=null`, siden invers mapping ikke er en eksakt pikselidentitet. Originale IIIF-ankre og rasterankre er alltid separate.
+
+
+### Kildekoordinater i rapportens API og GUI
+`ReportCitation` har valgfrie `source_crop` og `ocr_confidence` felt. Kun native IIIF-crop med gyldig original canvas/rect og NB evidence-type kan vise absolutt koordinat, aldri automatisk for skalert bilde. OCR-prosent er egen diagnostikk og skal tydelig skilles fra faktaverifikasjon. Mediekortet viser koordinat bare når bildeembedding er eksplisitt tillatt.

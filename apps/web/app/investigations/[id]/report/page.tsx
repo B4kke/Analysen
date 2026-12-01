@@ -115,6 +115,16 @@ function MediaMentionCard({ mention, investigationId }: { mention: MediaMention;
         ) : null}
         {!unavailable && !storedText ? <span className="mention-note">Ingen lagret tekstutdrag.</span> : null}
         {unavailable ? <span className="mention-note">{["LIBRARY_ONLY", "NB_ONLY"].includes(mention.access_class ?? "") ? ACCESS_NOTE_UNAVAILABLE : "Kun metadata er lagret. Årsaken kan være rettigheter, manglende tekstekstraksjon eller et mislykket kildeoppslag. Åpne originalkilden."}</span> : null}
+        {citation?.source_crop && mention.image_embeddable ? (
+          <span>
+            Originalsidens utsnitt: x={citation.source_crop.x}, y={citation.source_crop.y},
+            bredde={citation.source_crop.w}, høyde={citation.source_crop.h} piksler.
+            <small> Eksakt plassering på originalens IIIF-canvas.</small>
+          </span>
+        ) : null}
+        {citation?.ocr_confidence != null ? (
+          <span>OCR-gjenkjenning: {citation.ocr_confidence.toFixed(1)}/100 · Motorens tekstkvalitetsmål, ikke dokumentert faktasikkerhet.</span>
+        ) : null}
         {citation && citationUrl ? <span>Kildebelegg: <a href={citationUrl}>{citation.excerpt ?? citationUrl}</a>{citation.sha256 ? ` · SHA: ${citation.sha256.slice(0, 8)}` : ""}</span> : null}
         {linkUrl ? <a href={linkUrl}>{linkText}</a> : null}
       </div>

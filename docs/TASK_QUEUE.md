@@ -458,3 +458,10 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Prioritet:** P0
 **Leveranse:** Faktisk byte-/pixelgrense før OCR og rettighetsvalidert native ROI fallback i worker, med original canvas og ROI-offset i evidens. Skalering kun ved ROI-unavailable.
 **Acceptance:** Live NB bilde/safe crop, regressjoner for over-45-MP-funksjon og rapportbelegg; full CI.
+
+
+### AQ-057 — Opphav og OCR-kvalitet i mediekort
+**Status:** IN_PROGRESS
+**Prioritet:** P1
+**Leveranse:** Knytt NB Evidence.locator.source_crop og OCR-diagnostikk til typed report og GUI, aldri vis source_crop ved skalert bilde eller utilstrekkelig provenance.
+**Acceptance:** Real PostgreSQL/API report roundtrip, TypeScript build, Playwright-smoke, negative unit tests.

@@ -164,6 +164,8 @@ export type MediaMention = {
 };
 
 export type ReportCitation = {
+  source_crop?: { x: number; y: number; w: number; h: number } | null;
+  ocr_confidence?: number | null;
   claim_id: string | null;
   evidence_id: string | null;
   document_id: string | null;

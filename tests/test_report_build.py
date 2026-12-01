@@ -382,3 +382,60 @@ def test_media_mention_serializes_availability_as_plain_string() -> None:
     mention = rb.build_media_mention_from_row(_media_row())
     assert mention.model_dump(mode="json")["text_availability"] == "PARTIAL_CONTEXT"
     assert mention.model_dump(mode="json")["published_at"] == "2007-08-06"
+
+
+def test_nb_citation_exposes_only_valid_native_source_canvas_geometry() -> None:
+    row = _citation_row(
+        source_id="nb_catalog",
+        locator_type="nb_article_crop",
+        locator={
+            "page_image_type": "native_iiif_region",
+            "source_crop": {"x": 1200, "y": 2800, "w": 140, "h": 35},
+            "source_canvas": {"width": 5841, "height": 8337},
+            "ocr_mean_confidence": 54.17,
+        },
+    )
+    citation = rb.build_mention_citation(row)
+    assert citation.source_crop == {"x": 1200, "y": 2800, "w": 140, "h": 35}
+    assert citation.ocr_confidence == 54.17
+    assert citation.claim_id is None
+
+
+@pytest.mark.parametrize(
+    "locator",
+    [
+        {"page_image_type": "scaled_full_page",
+         "source_crop": {"x": 10, "y": 10, "w": 10, "h": 10}},
+        {"page_image_type": "native_iiif_region",
+         "source_crop": {"x": 999, "y": 1, "w": 10, "h": 10},
+         "source_canvas": {"width": 1000, "height": 1000}},
+        {"page_image_type": "native_iiif_region",
+         "source_crop": {"x": True, "y": 1, "w": 10, "h": 10},
+         "source_canvas": {"width": 1000, "height": 1000}},
+        {"page_image_type": "native_iiif_region",
+         "source_crop": {"x": 1, "y": 1, "w": 10, "h": 10}},
+    ],
+)
+def test_nb_citation_never_invents_canvas_crop(locator) -> None:
+    citation = rb.build_mention_citation(
+        _citation_row(source_id="nb_catalog", locator_type="nb_article_crop", locator=locator)
+    )
+    assert citation.source_crop is None
+
+
+def test_nb_citation_blocks_bad_ocr_metrics_and_unrelated_evidence() -> None:
+    locator = {
+        "page_image_type": "native_iiif_region",
+        "source_crop": {"x": 1, "y": 1, "w": 10, "h": 10},
+        "source_canvas": {"width": 1000, "height": 1000},
+        "ocr_mean_confidence": 150.0,
+    }
+    citation = rb.build_mention_citation(
+        _citation_row(source_id="nb_catalog", locator_type="nb_article_crop", locator=locator)
+    )
+    assert citation.ocr_confidence is None
+    unrelated = rb.build_mention_citation(
+        _citation_row(source_id="brreg", locator_type="document_excerpt", locator=locator)
+    )
+    assert unrelated.source_crop is None
+    assert unrelated.ocr_confidence is None
