@@ -482,3 +482,7 @@ Separate NB-only live verification: `python -m scripts.nb_live_document_smoke`. 
 
 ### AQ-050 — Kolonnelokal kontekstekstraksjon
 OCR-ord grupperes i horisontale linjer etter baseline og splittes på store mellomrom. Et eksakt IIIF-anker velger linje i et fast horisontalt nabolag; bare nabobaselinjer med forankret overlapp og begrenset vertikal avstand kan legges til. Kryssing til nabospalte, store blankrom, ustabile eller for vide regioner avvises. Maks 14 linjer og 40 % sidehøyde. Resultatet er fortsatt `PARTIAL_CONTEXT`, aldri komplett artikkel.
+
+
+### IIIF moderne canvas-URL (observasjon 2026-12-01)
+Live NB returnerer `https://api.nb.no/catalog/v1/iiif/<32-hex item-id>/canvas/<eksakt URN:NBN pageid>`. Dette er forskjellig fra eldre `/items/<id>/canvas/<heltall>`. Matcher derfor både *eksakt katalog-ID* og *eksakt full side-URN* fra contentfragments, uavhengig av sidetall. Feil kilde-ID, feil full URN, ukjent vertsnavn eller protokoll avvises. Testfunn fra Oplandenes Avis og Fædrelandet, 1881, er offentlige historiske avisreferanser.

@@ -788,3 +788,41 @@ class TestLiveMediaTypeResultsShape:
         payload = _load_fixture("catalog_mediatype_results.json")
         _, candidates = parse_catalog_search_payload(payload, query="q", limit=1)
         assert len(candidates) == 1
+
+
+
+class TestModernNBCanvasCorrelation:
+    """2026-12-01 real NB path format, with no release of article content."""
+
+    ITEM = "937826f97d8d9b80491d69c40f9753a2"
+    PAGE = "URN:NBN:no-nb_digavis_oplandenesavis_null_null_18810404_10_40_1-1_001_null"
+    URI = f"https://api.nb.no/catalog/v1/iiif/{ITEM}/canvas/{PAGE}"
+
+    def test_exact_real_shape_correlates_without_page_number(self):
+        from apps.api.app.services.nb_article_locator import (
+            match_page_anchors, parse_nb_iiif_canvas_identity,
+        )
+
+        assert parse_nb_iiif_canvas_identity(self.URI) == (self.ITEM, self.PAGE)
+        pairs = [(self.URI, "xywh=15,20,65,16"), (self.URI, "xywh=80,30,30,16")]
+        assert match_page_anchors(
+            pairs, item_id=self.ITEM, page_urn=self.PAGE, page_number=None
+        ) == ["xywh=15,20,65,16", "xywh=80,30,30,16"]
+
+    @pytest.mark.parametrize("uri", [
+        f"https://evil.example/catalog/v1/iiif/{ITEM}/canvas/{PAGE}",
+        f"https://api.nb.no/catalog/v1/iiif/{'f'*32}/canvas/{PAGE}",
+        f"https://api.nb.no/catalog/v1/iiif/{ITEM}/canvas/{PAGE}_foreign",
+        f"https://api.nb.no/catalog/v1/iiif/{ITEM}/canvas/URN:NBN:other",
+        f"http://api.nb.no/catalog/v1/iiif/{ITEM}/canvas/{PAGE}",
+        f"https://api.nb.no/catalog/v1/iiif/{ITEM}/canvas/{PAGE}?guess=true",
+    ])
+    def test_other_items_pages_and_hosts_do_not_correlate(self, uri):
+        from apps.api.app.services.nb_article_locator import match_page_anchors
+
+        assert match_page_anchors(
+            [(uri, "xywh=1,2,3,4")],
+            item_id=self.ITEM,
+            page_urn=self.PAGE,
+            page_number=None,
+        ) == []

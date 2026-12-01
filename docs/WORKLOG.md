@@ -80,3 +80,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — Fortsettelse AQ-048: analyserte CI-feil: NB live Catalog + IIIF OK, contentfragments HTTP 400 pga. feil query-parameterne `query/maxPages` istedenfor `q/fragments`. Korrigert adapter, streng mock-kildekontrakt og konservativ URN-sideindeks. Ny CI/live-kjøring kreves.
 
 - 2026-12-01 — AQ-050: la til deterministisk OCR-basert linje-/kolonnelokal utvidelse med strenge gap og områdegrenser, samt regresjoner på tospaltet syntetisk side. Ny CI under verifisering.
+
+- 2026-12-01 — Live NB-diagnostikk avdekket ny IIIF canvas-URL `/catalog/v1/iiif/<32hex>/canvas/<URN:NBN:pageid>`. Implementerte eksakt parvis sammenkobling, negative sikkerhetstester mot falske koblinger og bevart eldre format som eksplisitt fallback. Live-akseptanse gjenstår.

@@ -12,6 +12,7 @@ All functions are pure (no network, no LLM), bounded, and deduplicating.
 """
 
 import re
+from urllib.parse import unquote, urlsplit
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -114,6 +115,40 @@ def parse_canvas_reference(value: str | None) -> tuple[str, int] | None:
     return item_id, page
 
 
+def parse_nb_iiif_canvas_identity(value: str | None) -> tuple[str, str] | None:
+    """Parse NB's modern exact item-id/page-URN canvas reference.
+
+    Live NB (2026-12-01):
+      https://api.nb.no/catalog/v1/iiif/{32hex item id}/canvas/{URN:NBN:pageid}
+
+    Never match by basename, publication title, guessed page number or
+    untrusted host; same URN under a different catalog item is not enough.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = urlsplit(value.strip())
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != "api.nb.no"
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in (None, 443)
+            or parsed.query
+        ):
+            return None
+        path = unquote(parsed.path)
+    except ValueError:
+        return None
+    match = re.fullmatch(
+        r"/catalog/v1/iiif/([a-fA-F0-9]{32})/canvas/(URN:NBN:[A-Za-z0-9_.:-]{1,480})",
+        path,
+    )
+    if not match:
+        return None
+    return match.group(1).lower(), match.group(2)
+
+
 def match_page_anchors(
     anchor_pairs: list[tuple[str, str]],
     *,
@@ -124,9 +159,10 @@ def match_page_anchors(
 ) -> list[str]:
     """Select the ``xywh`` anchors belonging to one fragment page.
 
-    Exact ``page_urn`` equality wins. Otherwise an anchor whose canvas URL
-    resolves to the same item or issue identifier and canvas number as the
-    fragment's ``(item_id/issue_urn, page_number)`` is accepted: live NB
+    Exact ``page_urn`` equality wins; modern NB canvas URLs must match
+    both the exact 32-hex item id and full page URN. Legacy canvas URLs
+    may resolve using the same item/issue id and explicit page number.
+    Live NB
     canvas targets may carry the issue-level identifier rather than the
     item id. Anything else is excluded: anchors from other items, issues
     or pages never leak into a mention. Order is preserved and duplicates
@@ -144,6 +180,16 @@ def match_page_anchors(
         if cleaned_urn is not None and anchor_urn_clean == cleaned_urn:
             if xywh_clean not in matched:
                 matched.append(xywh_clean)
+            continue
+        # Real IIIF links carry the exact pageid in the canvas path,
+        # alongside a separate catalog item hash. Prefer this explicit pair.
+        modern_canvas = parse_nb_iiif_canvas_identity(anchor_urn_clean)
+        if (
+            modern_canvas is not None
+            and modern_canvas == (cleaned_item, cleaned_urn)
+            and xywh_clean not in matched
+        ):
+            matched.append(xywh_clean)
             continue
         if not isinstance(page_number, int):
             continue

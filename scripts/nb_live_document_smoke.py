@@ -19,6 +19,7 @@ from apps.api.app.services.nb_article_extract import (
 from apps.api.app.services.nb_article_locator import (
     match_page_anchors,
     parse_canvas_reference,
+    parse_nb_iiif_canvas_identity,
     parse_content_fragments,
     parse_iiif_anchors,
 )
@@ -109,6 +110,9 @@ async def run() -> dict[str, Any]:
                     {
                         "canvas": anchor.page_urn,
                         "parsed_canvas": parse_canvas_reference(anchor.page_urn),
+                        "modern_canvas_identity": parse_nb_iiif_canvas_identity(
+                            anchor.page_urn
+                        ),
                     } for anchor in anchors[:3]
                 ]
             except Exception as exc:

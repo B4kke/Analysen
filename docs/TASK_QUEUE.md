@@ -416,3 +416,10 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Prioritet:** P1
 **Leveranse:** Deterministisk, konservativ segmentering av kolonnelokale avissnitt og validering med syntetisk tospaltet side; fallback når layout ikke kan fastslås.
 **Acceptance:** Native OCR og full CI, ingen tekst fra nabospalte; ingen automatisk klassifisering som full artikkel.
+
+
+### AQ-051 — Moderne NB IIIF canvas korrelasjon
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** Eksakt kobling av katalogens item hash og pageid fra contentfragments til moderne IIIF canvas. Ingen heuristikk basert på sidetall eller avisnavn.
+**Acceptance:** Syntetiske negative tester og NB live fragment/anker korrelasjon. Rettskontroll før enhver bildehenvendelse opprettholdes.
