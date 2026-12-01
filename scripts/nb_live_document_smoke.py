@@ -189,9 +189,11 @@ async def run() -> dict[str, Any]:
                 try:
                     async with asyncio.timeout(35):
                         original = await adapter.fetch_page_image(page.page_urn)
+                    # Compressed full page may exceed the 45 MP decode cap.
+                    page_image_size(original)
                     raster_anchors = matches
                     scaled = False
-                except NBClientError as exc:
+                except (NBClientError, NBExtractError) as exc:
                     if exc.code != "image_too_large":
                         raise
                     try:

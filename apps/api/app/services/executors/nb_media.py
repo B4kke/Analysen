@@ -55,12 +55,15 @@ from apps.api.app.services.nb_article_extract import (
     NBExtractError,
     PageOcrFn,
     extract_permitted_article,
+    page_image_size,
 )
 from apps.api.app.services.nb_article_locator import match_page_anchors, parse_original_url
 from apps.api.app.services.nb_iiif_geometry import (
     CanvasGeometry,
+    NativeRegionPage,
     ScaledPage,
     project_anchors,
+    translate_native_region_anchors,
 )
 from apps.api.app.services.raw_store import store_raw_bytes, store_raw_snapshot
 
@@ -187,6 +190,28 @@ class NBPageFetchDenied(Exception):
     def __init__(self, message: str, *, access_class: str = "UNKNOWN") -> None:
         super().__init__(message)
         self.access_class = access_class
+
+
+async def fetch_permitted_native_region(
+    client: NBMediaClient,
+    verdict: NBAccessVerdict,
+    item_id: str,
+    page_urn: str | None,
+    anchors: list[str],
+) -> NativeRegionPage:
+    """Fail-closed rights recheck on every native-region image call."""
+    if (
+        not verdict.allow_page_fetch or page_urn is None
+        or not str(page_urn).strip() or not item_id.strip() or not anchors
+    ):
+        raise NBPageFetchDenied("native region access denied")
+    fn = getattr(client, "fetch_anchored_page_region", None)
+    if not callable(fn):
+        raise NBPageFetchDenied("native region adapter unavailable")
+    page: NativeRegionPage = await fn(item_id, page_urn, anchors)
+    if not isinstance(page, NativeRegionPage) or not page.raw_bytes:
+        raise NBPageFetchDenied("native region response malformed")
+    return page
 
 
 async def fetch_permitted_scaled_image(
@@ -650,6 +675,7 @@ async def execute_nb_media_lead(
             # skipped crop never blocks the mention itself).
             image_document_id: UUID | None = None
             canvas_size: tuple[int, int] | None = None
+            native_region: tuple[int, int, int, int] | None = None
             crop_text: str | None = None
             crop_evidence_id: UUID | None = None
             image_allowed = verdict.allow_page_fetch and page_urn is not None
@@ -660,6 +686,16 @@ async def execute_nb_media_lead(
                     image_bytes = await fetch_permitted_page_image(
                         resolved_client, verdict, str(page_urn)
                     )
+                    # Compressed bytes may fit 32 MiB while decoded pixels
+                    # exceed 45 MP. Both bounds trigger a verified fallback.
+                    if callable(
+                        getattr(resolved_client, "fetch_anchored_page_region", None)
+                    ):
+                        try:
+                            await asyncio.to_thread(page_image_size, image_bytes)
+                        except NBExtractError as image_exc:
+                            if image_exc.code == "image_too_large":
+                                raise
                 except NBPageFetchDenied:
                     page_fetch_blocked += 1
                     image_bytes = b""
@@ -672,16 +708,35 @@ async def execute_nb_media_lead(
                         getattr(exc, "code", None) == "image_too_large"
                         and isinstance(item_id, str)
                     ):
-                        try:
-                            derivative = await fetch_permitted_scaled_image(
-                                resolved_client, verdict, item_id, str(page_urn)
-                            )
-                            image_bytes = derivative.raw_bytes
-                            canvas_size = (
-                                derivative.canvas.width, derivative.canvas.height
-                            )
-                        except Exception:
-                            image_bytes = b""
+                        if page_anchors:
+                            try:
+                                region = await fetch_permitted_native_region(
+                                    resolved_client, verdict, item_id,
+                                    str(page_urn), page_anchors,
+                                )
+                                image_bytes = region.raw_bytes
+                                canvas_size = (
+                                    region.canvas.width, region.canvas.height
+                                )
+                                native_region = (
+                                    region.source_x, region.source_y,
+                                    region.raster_width, region.raster_height,
+                                )
+                            except Exception:
+                                image_bytes = b""
+                        if not image_bytes:
+                            try:
+                                derivative = await fetch_permitted_scaled_image(
+                                    resolved_client, verdict, item_id,
+                                    str(page_urn),
+                                )
+                                image_bytes = derivative.raw_bytes
+                                canvas_size = (
+                                    derivative.canvas.width,
+                                    derivative.canvas.height,
+                                )
+                            except Exception:
+                                image_bytes = b""
                     if not image_bytes:
                         crop_skipped += 1
                 if isinstance(image_bytes, (bytes, bytearray)) and bytes(image_bytes):
@@ -707,6 +762,7 @@ async def execute_nb_media_lead(
                             anchors=page_anchors,
                             page_bytes=bytes(image_bytes),
                             canvas_size=canvas_size,
+                            native_region=native_region,
                             verdict=verdict,
                             upstream_license=upstream_license,
                             page_ocr_fn=page_ocr_fn,
@@ -1102,6 +1158,7 @@ async def _extract_and_persist_crop(
     page_bytes: bytes,
     verdict: NBAccessVerdict,
     canvas_size: tuple[int, int] | None = None,
+    native_region: tuple[int, int, int, int] | None = None,
     upstream_license: str | None,
     page_ocr_fn: PageOcrFn | None = None,
     crop_ocr_fn: PageOcrFn | None = None,
@@ -1123,12 +1180,24 @@ async def _extract_and_persist_crop(
 
         try:
             width, height = await asyncio.to_thread(page_image_size, page_bytes)
-            projected_anchors = project_anchors(
-                list(anchors),
-                canvas=CanvasGeometry(*canvas_size),
-                image_width=width,
-                image_height=height,
-            )
+            if native_region is not None:
+                x0, y0, region_w, region_h = native_region
+                if (width, height) != (region_w, region_h):
+                    return None, None, None
+                projected_anchors = translate_native_region_anchors(
+                    list(anchors),
+                    x0=x0,
+                    y0=y0,
+                    width=region_w,
+                    height=region_h,
+                )
+            else:
+                projected_anchors = project_anchors(
+                    list(anchors),
+                    canvas=CanvasGeometry(*canvas_size),
+                    image_width=width,
+                    image_height=height,
+                )
         except Exception:
             return None, None, None
         if not projected_anchors:
@@ -1152,6 +1221,9 @@ async def _extract_and_persist_crop(
     if canvas_size is not None:
         extraction.region.canvas_width = canvas_size[0]
         extraction.region.canvas_height = canvas_size[1]
+        if native_region is not None:
+            extraction.region.native_source_x = native_region[0]
+            extraction.region.native_source_y = native_region[1]
     try:
         _crop_digest, crop_key = store_raw_bytes(extraction.crop_bytes)
     except Exception:
@@ -1233,6 +1305,15 @@ async def _persist_crop_document(
             if region.canvas_width is not None else None
         ),
         "page_raster_is_derivative": region.canvas_width is not None,
+        "page_image_type": (
+            "native_iiif_region" if region.native_source_x is not None
+            else "scaled_full_page" if region.canvas_width is not None
+            else "original_full_page"
+        ),
+        "native_region_origin": (
+            {"x": region.native_source_x, "y": region.native_source_y}
+            if region.native_source_x is not None else None
+        ),
         "raster_anchor": region.anchor_xywh,
         "raster_sha256": region.page_sha256,
         "region_algorithm": "local_anchor_v2",

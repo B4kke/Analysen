@@ -454,6 +454,8 @@ class NBArticleRegion(BaseModel):
     crop_storage_key: str | None = Field(default=None, max_length=500)
     canvas_width: int | None = Field(default=None, ge=1)
     canvas_height: int | None = Field(default=None, ge=1)
+    native_source_x: int | None = Field(default=None, ge=0)
+    native_source_y: int | None = Field(default=None, ge=0)
     target_validated: bool = False
 
 

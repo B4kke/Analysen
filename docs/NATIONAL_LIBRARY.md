@@ -508,3 +508,6 @@ Syntetisk 1600×1200 canvas med 400×300 raster transformerer originalt `xywh=40
 
 ### Native region around an anchor
 IIIF Image API 2.x støtter `/{x},{y},{w},{h}/full/0/default.jpg`. En ny bounded native ROI-pipeline prøver et inntil 1600×1600 piksel kildeområde rundt første gyldige anker, kun etter verifisert manifest-/side-ID og rettighetsbeslutning. Dette gir mye bedre tekstpiksler enn nedskalert helside, uten å laste ned hele 5841×8337-siden. Den faktiske responsen må være nøyaktig de etterspurte native pikseldimensjonene; ellers avvises den. Verifisering i live-testing før full produksjonsbruk.
+
+
+**Live feilårsak:** en komprimert helside kan være under 32 MiB, men likevel overskride 45 MP ved dekoding. Både `NBClientError.image_too_large` (bytegrense) og `NBExtractError.image_too_large` (pikselgrense) utløser nå rettighets- og manifestbundet ROI-fallback. Sjekken skjer før OCR; korrupte/ukjente medier autoriserer ikke nye bilde-URL-er. Source-origin og originale xywh beholdes separat fra rasterxywh.

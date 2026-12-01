@@ -100,3 +100,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — La til manifest-bundet native ROI i NB adapter og begrenset live-test: 1600×1600 kildepiksler, nøyaktig xywh offset, streng responsdimensjon, sekundær scaled fallback. Ingen original helside beholdes. Live akseptanse av ROI avventes.
 
 - 2026-12-01 — AQ-055 lagt til både ren geometri/coordinate translation test og MockTransport-tests for native IIIF ROI med 1600×1600 raster. Avvisning av ikke-matchende manifest stopper alle image-GET-kall.
+
+- 2026-12-01 — Rettet vesentlig funn: original raster overstiger 45 MP selv når komprimerte byte passer under 32 MiB; derfor traff ikke opprinnelig fallback. Integrerte byte-/pixel-budget fallback: native ROI først, skalering deretter, aldri uten manifest og rettighetskontroll. Live-verifikasjon kreves.

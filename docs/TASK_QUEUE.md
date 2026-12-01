@@ -451,3 +451,10 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Prioritet:** P0
 **Leveranse:** IIIF 2.x region→native pixels med eksakt kildeoffset og streng dimensjonskontroll; bounded 1600² og ingen helside-rålagring.
 **Acceptance:** Live returnerer gyldig ROI og OCR med norsk modell; korrekt originalkoordinat i evidens og negativer mot fremmed canvas/ROI. Den kanoniske produksjonsruten må kobles inn etter live-verifikasjon.
+
+
+### AQ-056 — Dekodet rasterbudsjett og native ROI i worker
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** Faktisk byte-/pixelgrense før OCR og rettighetsvalidert native ROI fallback i worker, med original canvas og ROI-offset i evidens. Skalering kun ved ROI-unavailable.
+**Acceptance:** Live NB bilde/safe crop, regressjoner for over-45-MP-funksjon og rapportbelegg; full CI.
