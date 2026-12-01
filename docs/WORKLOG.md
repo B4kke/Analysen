@@ -86,3 +86,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — Live NB IIIF item+URN korrelasjon bestod begge offentlige historiske testutgaver. Resolver returnerte HTTP 400 for /full/max; byttet til dokumentert IIIF 2.x /full/full og la til URL-regresjonstest. Avventer live verifikasjon av bildet og eventuelle OCR-budsjettgrenser.
 
 - 2026-12-01 — NB full-resolution IIIF fungerer syntaktisk, men bildet bryter 32 MiB-grensen i live-kontrakten. La inn manifest-shape-probe og eksakt heltallsbasert canvas→bilde-reprojeksjon i ren, testbar kode. Ingen ukontrollert størrelse-økning eller gjetning på transform.
+
+- 2026-12-01 — Live NB manifest bekreftet originaldimensjoner (5841×8337 og 4935×7110) knyttet til eksakt katalog-ID og side-URN. Rettet CI lint for geometry-smoke og robuste manifest-collection-typer. Dette bekrefter IKKE at nedskalert bilde/crop fungerer ennå.

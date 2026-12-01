@@ -1,5 +1,7 @@
 from apps.api.app.services.nb_iiif_geometry import (
-    CanvasGeometry, manifest_canvas_geometry, project_anchors,
+    CanvasGeometry,
+    manifest_canvas_geometry,
+    project_anchors,
 )
 
 
@@ -39,5 +41,18 @@ def test_manifest_rejects_foreign_ambiguous_and_missing_dimensions():
     good = {"items": [{"id": CANVAS, "width": 3000, "height": 5000}]}
     assert manifest_canvas_geometry(good, item_id=ITEM, page_urn=URN) == CanvasGeometry(3000, 5000)
     assert manifest_canvas_geometry(good, item_id="f" * 32, page_urn=URN) is None
-    assert manifest_canvas_geometry({"items": good["items"] * 2}, item_id=ITEM, page_urn=URN) is None
-    assert manifest_canvas_geometry({"items": [{"id": CANVAS, "width": True, "height": 5000}]}, item_id=ITEM, page_urn=URN) is None
+    duplicated = {"items": good["items"] * 2}
+    assert manifest_canvas_geometry(duplicated, item_id=ITEM, page_urn=URN) is None
+    boolean_dimension = {"items": [{"id": CANVAS, "width": True, "height": 5000}]}
+    assert manifest_canvas_geometry(boolean_dimension, item_id=ITEM, page_urn=URN) is None
+
+
+def test_manifest_rejects_malformed_collection_types():
+    for bad in (
+        {"sequences": None},
+        {"sequences": {"canvases": []}},
+        {"sequences": [{"canvases": None}]},
+        {"items": None},
+        {"items": {"id": CANVAS, "width": 10, "height": 10}},
+    ):
+        assert manifest_canvas_geometry(bad, item_id=ITEM, page_urn=URN) is None

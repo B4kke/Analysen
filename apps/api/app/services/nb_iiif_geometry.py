@@ -26,10 +26,16 @@ def manifest_canvas_geometry(
     if not isinstance(manifest, dict) or not item_id or not page_urn:
         return None
     entries: list[Any] = []
-    for sequence in manifest.get("sequences", [])[:10]:
-        if isinstance(sequence, dict):
-            entries.extend(sequence.get("canvases", [])[:1000])
-    entries.extend(manifest.get("items", [])[:1000])
+    sequences = manifest.get("sequences")
+    if isinstance(sequences, list):
+        for sequence in sequences[:10]:
+            if isinstance(sequence, dict):
+                canvases = sequence.get("canvases")
+                if isinstance(canvases, list):
+                    entries.extend(canvases[:1000])
+    items = manifest.get("items")
+    if isinstance(items, list):
+        entries.extend(items[:1000])
     matches: list[CanvasGeometry] = []
     for entry in entries:
         if not isinstance(entry, dict):

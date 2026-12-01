@@ -16,7 +16,6 @@ from apps.api.app.services.nb_article_extract import (
     extract_permitted_article,
     page_image_size,
 )
-from apps.api.app.services.nb_iiif_geometry import manifest_canvas_geometry
 from apps.api.app.services.nb_article_locator import (
     match_page_anchors,
     parse_canvas_reference,
@@ -24,6 +23,7 @@ from apps.api.app.services.nb_article_locator import (
     parse_iiif_anchors,
     parse_nb_iiif_canvas_identity,
 )
+from apps.api.app.services.nb_iiif_geometry import manifest_canvas_geometry
 from apps.api.app.sources.national_library import (
     NationalLibraryClient,
     NBClientError,
