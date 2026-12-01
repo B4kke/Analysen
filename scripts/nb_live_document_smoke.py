@@ -18,6 +18,7 @@ from apps.api.app.services.nb_article_extract import (
 )
 from apps.api.app.services.nb_article_locator import (
     match_page_anchors,
+    parse_canvas_reference,
     parse_content_fragments,
     parse_iiif_anchors,
 )
@@ -86,6 +87,16 @@ async def run() -> dict[str, Any]:
                     raw.payload, item_id=candidate.item_id, query=QUERY, max_pages=MAX_PAGES
                 )
                 item["locators"] = {"status": "passed", "count": len(pages)}
+                # Public identifiers only; no OCR text or image content.
+                item["locator_identifier_probe"] = [
+                    {
+                        "pageid": page.page_urn,
+                        "page_number": page.page_number,
+                        "prefix_matches_item": page.page_urn.startswith(candidate.item_id + "_"),
+                        "item_id": candidate.item_id,
+                        "issue_urn": candidate.issue_urn,
+                    } for page in pages[:2]
+                ]
             except Exception as exc:
                 item["locators"] = failure(exc)
             await asyncio.sleep(1)
@@ -94,6 +105,12 @@ async def run() -> dict[str, Any]:
                     raw = await client.iiif_search(candidate.item_id, QUERY)
                 anchors = parse_iiif_anchors(raw.payload, query=QUERY)
                 item["anchors"] = {"status": "passed", "count": len(anchors)}
+                item["canvas_identifier_probe"] = [
+                    {
+                        "canvas": anchor.page_urn,
+                        "parsed_canvas": parse_canvas_reference(anchor.page_urn),
+                    } for anchor in anchors[:3]
+                ]
             except Exception as exc:
                 item["anchors"] = failure(exc)
 
