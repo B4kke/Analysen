@@ -259,7 +259,7 @@ class TestFindArticleRegion:
         assert region.x + region.w <= 1000
         assert region.y + region.h <= 1400
 
-    def test_matching_ocr_words_join_seed(self):
+    def test_distant_matching_word_cannot_expand_seed(self):
         region = find_article_region(
             parent_page_urn="URN:NBN:page:30",
             page_width=1000,
@@ -268,9 +268,9 @@ class TestFindArticleRegion:
             ocr_words=[_word("Maylen", 500, 900), _word("vann", 10, 10)],
             target_expression="Maylen Sorkness Andersen",
         )
-        # The matching OCR word far from the anchor stretches the region.
-        assert region.x + region.w >= 560
-        assert region.y + region.h >= 918
+        # A distant word must not join an unrelated article column.
+        assert region.x + region.w < 500
+        assert region.y + region.h < 900
 
     def test_ocr_match_without_anchors_still_locates(self):
         region = find_article_region(
@@ -396,8 +396,10 @@ class TestNorwegianOcrBackend:
 
         captured: dict = {}
 
-        def fake_image_to_data(image, *, lang=None, output_type=None):
+        def fake_image_to_data(image, *, lang=None, output_type=None, timeout=None, config=None):
             captured["lang"] = lang
+            assert timeout == 45
+            assert config == "--psm 3"
             assert isinstance(image, Image.Image)
             return {
                 "text": ["Maylen", "", "Andersen"],
@@ -454,6 +456,8 @@ class TestExtractPermittedArticle:
         assert result.crop_bytes[:8] == b"\x89PNG\r\n\x1a\n"
         assert result.target_validated is True
         assert result.region.target_validated is True
+        assert result.ocr_word_count == 3
+        assert result.ocr_mean_confidence == 95.0
         assert "Maylen" in (result.crop_text or "")
 
     def test_unvalidated_crop_still_returns_but_flagged(self):
@@ -724,3 +728,217 @@ class TestOriginalUrlBridge:
         assert lead.trigger_type.value == "DIRECT_SOURCE_LOOKUP"
         assert lead.relation_depth == 0
         assert 0 <= lead.priority <= 1
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        [_word("solenergi", 5, 5), _word("plan", 70, 5)],
+        [_word("plan", 5, 5), _word("sol", 70, 5)],
+        [_word("sol", 5, 5), _word("annen", 70, 5), _word("plan", 135, 5)],
+        [_word("sol", 5, 5), _word("plan", 280, 5)],
+        [_word("sol", 5, 5), _word("plan", 70, 200)],
+    ],
+)
+def test_crop_validation_rejects_unrelated_tokens(words):
+    from apps.api.app.services.nb_article_extract import validated_crop_text
+
+    excerpt, valid = validated_crop_text(words, ["sol", "plan"])
+    assert excerpt
+    assert not valid
+
+
+def test_crop_validation_keeps_text_and_line_order():
+    from apps.api.app.services.nb_article_extract import validated_crop_text
+
+    words = [_word("SOL,", 5, 5), _word("plan", 70, 5), _word("vedtak", 5, 30)]
+    excerpt, valid = validated_crop_text(words, ["sol", "plan"])
+    assert valid
+    assert excerpt == "SOL, plan\nvedtak"
+
+
+def test_crop_validation_does_not_accept_tokens_outside_retained_excerpt():
+    from apps.api.app.services.nb_article_extract import validated_crop_text
+
+    words = [_word("x" * 500, 5, 5) for _ in range(10)]
+    words += [_word("sol", 5, 5), _word("plan", 70, 5)]
+    excerpt, valid = validated_crop_text(words, ["sol", "plan"])
+    assert excerpt and len(excerpt) <= 5000
+    assert not valid
+
+
+def test_page_pixel_budget_before_ocr(monkeypatch):
+    from apps.api.app.services import nb_article_extract as extract
+
+    monkeypatch.setattr(extract, "MAX_PAGE_PIXELS", 100)
+    with pytest.raises(NBExtractError) as exc:
+        page_image_size(_synthetic_page(20, 20))
+    assert exc.value.code == "image_too_large"
+
+
+def test_multiline_column_context_includes_nearby_rows_but_not_other_articles():
+    page_words: list[NBOcrWord] = []
+    for y in (260, 290, 320, 350, 380):
+        page_words.extend([_word("Sol", 115, y), _word("plan", 195, y)])
+        page_words.extend([_word("Fremmed", 645, y), _word("nyhet", 725, y)])
+    # A separate article below the whitespace gap must not be captured.
+    page_words.extend([_word("Nyhet", 115, 570), _word("annen", 195, 570)])
+    region = find_article_region(
+        parent_page_urn="URN:NBN:synthetic:page1",
+        page_width=1000,
+        page_height=1200,
+        anchor_xywh=["xywh=115,320,140,20"],
+        ocr_words=page_words,
+        target_expression="Sol plan",
+    )
+    assert region.y <= 260
+    assert region.y + region.h >= 398
+    assert region.x + region.w < 600
+    assert region.y + region.h < 500
+
+
+def test_weak_layout_uses_anchor_only_fallback():
+    region = find_article_region(
+        parent_page_urn="URN:NBN:synthetic:page1",
+        page_width=1000, page_height=1200,
+        anchor_xywh=["xywh=120,320,70,16"],
+        ocr_words=[_word("Enkelt", 120, 320)],
+        target_expression="Enkelt",
+    )
+    assert region.y + region.h < 500
+    assert region.x + region.w < 600
+
+
+@pytest.mark.asyncio
+async def test_scaled_crop_reprojects_exact_iiif_anchor_and_preserves_source(monkeypatch):
+    import uuid
+
+    from apps.api.app.services.executors import nb_media as executor
+    from apps.api.app.services.executors.nb_media import NBAccessVerdict
+
+    evidence_id, document_id = uuid.uuid4(), uuid.uuid4()
+    captured = {}
+
+    async def fake_persist(_session, _investigation_id, **kwargs):
+        captured.update(kwargs)
+        return document_id, evidence_id
+
+    monkeypatch.setattr(executor, "_persist_crop_document", fake_persist)
+    monkeypatch.setattr(
+        executor, "store_raw_bytes",
+        lambda payload: (hashlib.sha256(payload).hexdigest(), "synthetic-key")
+    )
+    verdict = NBAccessVerdict(
+        access_class="PUBLIC_REUSE", allow_page_fetch=True, allow_derived_crop=True,
+    )
+    result = await executor._extract_and_persist_crop(
+        object(), uuid.uuid4(),
+        item_id="937826f97d8d9b80491d69c40f9753a2",
+        issue_urn="URN:NBN:synthetic",
+        page_urn="URN:NBN:synthetic_0001", page_number=1,
+        publication="Syntetisk", issued_at="1881-04-04", source_url=None,
+        query="Maylen Sorkness Andersen",
+        anchors=["xywh=400,240,480,80"],
+        page_bytes=_synthetic_page(400, 300),
+        canvas_size=(1600, 1200),
+        verdict=verdict, upstream_license=None,
+        page_ocr_fn=lambda _page: [_word("Maylen", 100, 60)],
+        crop_ocr_fn=lambda _crop: [
+            _word("Maylen", 5, 5),
+            _word("Sorkness", 70, 5),
+            _word("Andersen", 150, 5),
+        ],
+    )
+    assert result[0] == document_id
+    assert result[2] == evidence_id
+    assert captured["anchors"] == ["xywh=400,240,480,80"]
+    region = captured["extraction"].region
+    assert region.anchor_xywh == "xywh=100,60,120,20"
+    assert region.canvas_width == 1600
+    assert region.canvas_height == 1200
+
+
+@pytest.mark.asyncio
+async def test_scaled_fetch_rechecks_rights_before_network():
+    from apps.api.app.services.executors.nb_media import (
+        NBAccessVerdict,
+        NBPageFetchDenied,
+        fetch_permitted_scaled_image,
+    )
+
+    class ForbiddenFetcher:
+        async def fetch_scaled_page_image(self, *args):
+            pytest.fail("No request is allowed for a denied source")
+
+    with pytest.raises(NBPageFetchDenied):
+        await fetch_permitted_scaled_image(
+            ForbiddenFetcher(), NBAccessVerdict(allow_page_fetch=False),
+            "937826f97d8d9b80491d69c40f9753a2", "URN:NBN:synthetic_0001",
+        )
+
+
+
+@pytest.mark.asyncio
+async def test_native_region_crop_persists_canvas_origin_and_exact_raster_xywh(monkeypatch):
+    import uuid
+
+    from apps.api.app.services.executors import nb_media as executor
+    from apps.api.app.services.executors.nb_media import NBAccessVerdict
+
+    captured = {}
+    document_id, evidence_id = uuid.uuid4(), uuid.uuid4()
+
+    async def fake_persist(_session, _case_id, **kwargs):
+        captured.update(kwargs)
+        return document_id, evidence_id
+
+    monkeypatch.setattr(executor, "_persist_crop_document", fake_persist)
+    monkeypatch.setattr(
+        executor, "store_raw_bytes",
+        lambda payload: (hashlib.sha256(payload).hexdigest(), "synthetic-key")
+    )
+    result = await executor._extract_and_persist_crop(
+        object(), uuid.uuid4(),
+        item_id="937826f97d8d9b80491d69c40f9753a2",
+        issue_urn="URN:NBN:synthetic", page_urn="URN:NBN:synthetic_0001",
+        page_number=1, publication="Syntetisk", issued_at="1881-04-04",
+        source_url=None, query="Sol plan",
+        anchors=["xywh=400,240,120,20"],
+        page_bytes=_synthetic_page(400, 300),
+        canvas_size=(1600, 1200),
+        native_region=(300, 200, 400, 300),
+        verdict=NBAccessVerdict(
+            access_class="PUBLIC_REUSE", allow_page_fetch=True, allow_derived_crop=True,
+        ),
+        upstream_license=None,
+        page_ocr_fn=lambda _page: [_word("Sol", 100, 40), _word("plan", 180, 40)],
+        crop_ocr_fn=lambda _crop: [_word("Sol", 5, 5), _word("plan", 85, 5)],
+    )
+    assert result[0] == document_id
+    assert captured["anchors"] == ["xywh=400,240,120,20"]
+    region = captured["extraction"].region
+    assert region.anchor_xywh == "xywh=100,40,120,20"
+    assert region.native_source_x == 300
+    assert region.native_source_y == 200
+    assert (region.canvas_width, region.canvas_height) == (1600, 1200)
+
+
+@pytest.mark.asyncio
+async def test_native_region_denied_before_request():
+    from apps.api.app.services.executors.nb_media import (
+        NBAccessVerdict,
+        NBPageFetchDenied,
+        fetch_permitted_native_region,
+    )
+
+    class Forbidden:
+        async def fetch_anchored_page_region(self, *_args):
+            pytest.fail("Denied NB item must never fetch native pixels")
+
+    with pytest.raises(NBPageFetchDenied):
+        await fetch_permitted_native_region(
+            Forbidden(), NBAccessVerdict(allow_page_fetch=False),
+            "937826f97d8d9b80491d69c40f9753a2",
+            "URN:NBN:synthetic_0001",
+            ["xywh=400,240,120,20"],
+        )

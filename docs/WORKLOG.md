@@ -61,3 +61,52 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - AQ-040 lukket: lovlig embeddable NB-artikkelcrops rendres nå faktisk i Next.js/report.html og bygges inn i report.pdf. Ny case-gatet bilderute krever samme investigation, `image_embeddable=true` og evidence→samme document før hash-verifiserte raw-bytes kan serveres; annen sak, manglende provenance eller deaktivert embed-policy gir 404. CI run #248 grønn: Alembic, Ruff, mypy (85 kildefiler), Next.js build, 596 passed / 5 skipped.
 
 - AQ-041 lukket: UI-flyten er gjort eksplisitt fra «opprett og start» til kø → worker → resultat. REQUESTED/ENQUEUED/RUNNING skilles sannferdig, module-navn/status er menneskelige, fasefremdrift erstatter misvisende totalprosent, og autostart-feil åpner fortsatt den opprettede saken med varsel. Ny permanent Chromium-smoke i CI kjører API + Dramatiq + Next mot isolert PostgreSQL/Redis ved 390×844; CI #271 grønn med 596 pass / 5 skip. AQ-042 opprettet for ekte worker-heartbeat/SSE.
+
+
+- 2026-11-21 — AQ-043: V2-dokumentasjon, source-switch ved lead execution, intel-first detaljside og regresjonstester. CI/lokal runtime og live-kildekontroll gjenstår; ikke markert DONE.
+
+- 2026-11-21 — AQ-043 oppfølging: CI på d1c19de ga 598 passed/5 skipped og grønn web-build; 390px smoke feilet kun på case-sensitive tekstassertion (CSS uppercase). Rettet assertion, innført kildegate på flere innganger, hash-verifisert PDF og realistisk scope-merking. Ny CI kreves.
+
+- 2026-11-21 — AQ-042 del-leveranse: faktisk Redis worker-heartbeat, separat fra fase-/sluttstatus, saks- og jobbkorrelasjon, GUI-varsel for manglende/foreldet signal, regresjonstester. SSE og integrert live-test gjenstår.
+
+- 2026-11-21 — AQ-046: web provenance og discovery-coverage reparert; fixtures bruker ekte immutable råsnapshot. CI gjenstår.
+
+- 2026-11-21 — AQ-047 implementert: NB lokal crop v2, eksakt romlig tekstvalidering, OCR-timeout og pikselbudsjett, rettighetsgate for rådownload. Tidligere CI på 4830471 var grønn; NB Catalog live bestod (2 kandidater, 2,0 s); samlet source-smoke feilet pga. GDELT 429. Ny CI gjenstår.
+
+- 2026-11-21 — NB native OCR smoke, crop-specific contrast/PSM, OCR metrics, rights-aware probe and user-friendly image preview with fallback. Native and fixture CI pending.
+
+- 2026-11-21 — Native OCR passed on 9291d36 (synthetic 1.8 MP page, 110260 crop pixels, 6 OCR words, mean OCR confidence 90.17). Fixture Python on 28fd6ca: 625 passed / 5 skipped. Added dedicated bounded NB live document contract checks, hardened raw-download by document classification and aligned API-driven raw sink with worker-driven path. Final CI pending.
+
+- 2026-12-01 — Fortsettelse AQ-048: analyserte CI-feil: NB live Catalog + IIIF OK, contentfragments HTTP 400 pga. feil query-parameterne `query/maxPages` istedenfor `q/fragments`. Korrigert adapter, streng mock-kildekontrakt og konservativ URN-sideindeks. Ny CI/live-kjøring kreves.
+
+- 2026-12-01 — AQ-050: la til deterministisk OCR-basert linje-/kolonnelokal utvidelse med strenge gap og områdegrenser, samt regresjoner på tospaltet syntetisk side. Ny CI under verifisering.
+
+- 2026-12-01 — Live NB-diagnostikk avdekket ny IIIF canvas-URL `/catalog/v1/iiif/<32hex>/canvas/<URN:NBN:pageid>`. Implementerte eksakt parvis sammenkobling, negative sikkerhetstester mot falske koblinger og bevart eldre format som eksplisitt fallback. Live-akseptanse gjenstår.
+
+- 2026-12-01 — Live NB IIIF item+URN korrelasjon bestod begge offentlige historiske testutgaver. Resolver returnerte HTTP 400 for /full/max; byttet til dokumentert IIIF 2.x /full/full og la til URL-regresjonstest. Avventer live verifikasjon av bildet og eventuelle OCR-budsjettgrenser.
+
+- 2026-12-01 — NB full-resolution IIIF fungerer syntaktisk, men bildet bryter 32 MiB-grensen i live-kontrakten. La inn manifest-shape-probe og eksakt heltallsbasert canvas→bilde-reprojeksjon i ren, testbar kode. Ingen ukontrollert størrelse-økning eller gjetning på transform.
+
+- 2026-12-01 — Live NB manifest bekreftet originaldimensjoner (5841×8337 og 4935×7110) knyttet til eksakt katalog-ID og side-URN. Rettet CI lint for geometry-smoke og robuste manifest-collection-typer. Dette bekrefter IKKE at nedskalert bilde/crop fungerer ennå.
+
+- 2026-12-01 — AQ-054: implementert skalert IIIF-fallback ved image_too_large, streng manifest-binding/aspect-ratio, kildetro koordinat-reprojeksjon, separat rettighetsgate og eksplisitt avledet raster-provenance. Full integrert CI og live bilde-OCR ikke verifisert ennå.
+
+- 2026-12-01 — AQ-054 live-kontrakten prøver nå skalert raster bare etter eksplisitt image_too_large; rapporterer original/transformert ankerantall og status, og sammenligner aldri 1800 px med original full-resolution-kilde uten manifesttransform. Kildekontrakttester med MockTransport dekker positiv skalert respons og avvist fremmed canvas.
+
+- 2026-12-01 — CI QA: korrigert Ruff-isort på geometry tests, import av NBMediaClientAdapter i skalert-mock, negative kodekontrakttester. Oppdaterte kliniske testkrav uten å hevde live-bilde verifisert.
+
+- 2026-12-01 — La til scaled image negative/positive regressjoner: kildeanker vs rasteranker og canvas-data i belegg, rettighetsnekt før nettverk, avvikende resized aspect ratio.
+
+- 2026-12-01 — La til manifest-bundet native ROI i NB adapter og begrenset live-test: 1600×1600 kildepiksler, nøyaktig xywh offset, streng responsdimensjon, sekundær scaled fallback. Ingen original helside beholdes. Live akseptanse av ROI avventes.
+
+- 2026-12-01 — AQ-055 lagt til både ren geometri/coordinate translation test og MockTransport-tests for native IIIF ROI med 1600×1600 raster. Avvisning av ikke-matchende manifest stopper alle image-GET-kall.
+
+- 2026-12-01 — Rettet vesentlig funn: original raster overstiger 45 MP selv når komprimerte byte passer under 32 MiB; derfor traff ikke opprinnelig fallback. Integrerte byte-/pixel-budget fallback: native ROI først, skalering deretter, aldri uten manifest og rettighetskontroll. Live-verifikasjon kreves.
+
+- 2026-12-01 — Negative/positive tests for native IIIF region provenance: preserve original source xywh, exact raster-local xywh, original canvas, ROI origin; denial blocks network.
+
+- 2026-12-01 — Styrket NB-evidens: eksplisitt `source_crop` i originale canvas-piksler for native ROI, kontrollert kildegeometri og regresjon for ugyldige offset-/crop-data. Originalankere beholdes urørt; skalert raster får ikke falsk eksakt originalutsnitt.
+
+- 2026-12-01 — Integrasjonstest på ekte isolert PostgreSQL for native IIIF ROI: originalanker, rasteranker, original canvas, ROI-offset og absolutt source_crop sammenlignes mellom Document/Evidence og strukturerte bevisverdier.
+
+- 2026-12-01 — ReportDocument / Next.js: eksakte originalcanvas-koordinater og OCR-diagnostikk fra NB evidence locator til mediekort, typesikre valgfrie felt, streng inputvalidering og ingen data fra ikke-NB belegg. PostgreSQL- og unit-regresjoner.

@@ -29,6 +29,7 @@ from apps.api.app.services.nb_article_locator import (
 from apps.api.app.sources.national_library import (
     NationalLibraryClient,
     NBClientError,
+    NBMediaClientAdapter,
     parse_catalog_search_payload,
 )
 
@@ -315,6 +316,49 @@ class TestNationalLibraryClient:
         raw = await client.content_fragments("URN:NBN:test", "Maylen Sorkness Andersen")
         assert raw.status_code == 200
         # The payload has only <em> fragment - locator parsing is separate
+
+    async def test_content_fragments_uses_live_contract_parameters(self):
+        observed: list[dict[str, str]] = []
+
+        async def strict_endpoint(request: httpx.Request) -> httpx.Response:
+            params = dict(request.url.params)
+            observed.append(params)
+            if ("q" not in params or "fragments" not in params
+                    or "query" in params or "maxPages" in params):
+                return httpx.Response(400, json={"error": "unsupported fragment query"})
+            return httpx.Response(200, json={
+                "contentFragments": [{
+                    "pageid": "URN:NBN:no-nb_digavis_test_20200101_0001_0007",
+                    "text": "... <em>Stortinget</em> ...",
+                }]
+            })
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(strict_endpoint)) as http:
+            adapter = NationalLibraryClient(client=http)
+            raw = await adapter.content_fragments(
+                "URN:NBN:no-nb_digavis_test_20200101_0001",
+                "Stortinget", frag_size=123, max_pages=7
+            )
+        assert observed == [{"q": "Stortinget", "fragments": "7", "fragSize": "123"}]
+        pages = parse_content_fragments(
+            raw.payload, item_id="URN:NBN:no-nb_digavis_test_20200101_0001",
+            query="Stortinget"
+        )
+        assert len(pages) == 1
+        assert pages[0].page_number == 7
+        assert not hasattr(pages[0], "text")
+
+    def test_fragment_page_number_requires_exact_item_prefix(self):
+        item = "URN:NBN:issue_0012"
+        pages = parse_content_fragments({
+            "contentFragments": [
+                {"pageid": item + "_0006", "text": "<em>x</em>"},
+                {"pageid": "URN:NBN:other_0012_0007", "text": "<em>x</em>"},
+                {"pageid": item + "_20201212_0008", "text": "<em>x</em>"},
+                {"pageid": item + "_0000", "text": "<em>x</em>"},
+            ]
+        }, item_id=item, query="test")
+        assert [p.page_number for p in pages] == [6, None, None, None]
 
     async def test_iiif_search_returns_xywh(self, client):
         raw = await client.iiif_search("URN:NBN:test", "Maylen Sorkness Andersen")
@@ -745,3 +789,215 @@ class TestLiveMediaTypeResultsShape:
         payload = _load_fixture("catalog_mediatype_results.json")
         _, candidates = parse_catalog_search_payload(payload, query="q", limit=1)
         assert len(candidates) == 1
+
+
+
+class TestModernNBCanvasCorrelation:
+    """2026-12-01 real NB path format, with no release of article content."""
+
+    ITEM = "937826f97d8d9b80491d69c40f9753a2"
+    PAGE = "URN:NBN:no-nb_digavis_oplandenesavis_null_null_18810404_10_40_1-1_001_null"
+    URI = f"https://api.nb.no/catalog/v1/iiif/{ITEM}/canvas/{PAGE}"
+
+    def test_exact_real_shape_correlates_without_page_number(self):
+        from apps.api.app.services.nb_article_locator import (
+            match_page_anchors,
+            parse_nb_iiif_canvas_identity,
+        )
+
+        assert parse_nb_iiif_canvas_identity(self.URI) == (self.ITEM, self.PAGE)
+        pairs = [(self.URI, "xywh=15,20,65,16"), (self.URI, "xywh=80,30,30,16")]
+        assert match_page_anchors(
+            pairs, item_id=self.ITEM, page_urn=self.PAGE, page_number=None
+        ) == ["xywh=15,20,65,16", "xywh=80,30,30,16"]
+
+    @pytest.mark.parametrize("uri", [
+        f"https://evil.example/catalog/v1/iiif/{ITEM}/canvas/{PAGE}",
+        f"https://api.nb.no/catalog/v1/iiif/{'f'*32}/canvas/{PAGE}",
+        f"https://api.nb.no/catalog/v1/iiif/{ITEM}/canvas/{PAGE}_foreign",
+        f"https://api.nb.no/catalog/v1/iiif/{ITEM}/canvas/URN:NBN:other",
+        f"http://api.nb.no/catalog/v1/iiif/{ITEM}/canvas/{PAGE}",
+        f"https://api.nb.no/catalog/v1/iiif/{ITEM}/canvas/{PAGE}?guess=true",
+    ])
+    def test_other_items_pages_and_hosts_do_not_correlate(self, uri):
+        from apps.api.app.services.nb_article_locator import match_page_anchors
+
+        assert match_page_anchors(
+            [(uri, "xywh=1,2,3,4")],
+            item_id=self.ITEM,
+            page_urn=self.PAGE,
+            page_number=None,
+        ) == []
+
+
+@pytest.mark.asyncio
+async def test_scaled_iiif_raster_requires_exact_manifest_and_known_dimensions(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from apps.api.app.sources import national_library
+
+    item = "937826f97d8d9b80491d69c40f9753a2"
+    page = "URN:NBN:no-nb_digavis_oplandenesavis_null_null_18810404_10_40_1-1_001_null"
+    canvas = f"https://api.nb.no/catalog/v1/iiif/{item}/canvas/{page}"
+    manifest = {"sequences": [{"canvases": [
+        {"@id": canvas, "width": 4000, "height": 6000},
+    ]}]}
+    raster = io.BytesIO()
+    Image.new("RGB", (1800, 2700), color="white").save(raster, format="PNG")
+    calls = []
+
+    async def allow_public_url(_url: str) -> None:
+        return None
+
+    monkeypatch.setattr(national_library, "validate_public_http_url", allow_public_url)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.path.endswith(f"/iiif/{item}/manifest"):
+            return httpx.Response(200, json=manifest)
+        if request.url.path.endswith(f"/{page}/full/1800,/0/default.jpg"):
+            return httpx.Response(
+                200, headers={"content-type": "image/png"}, content=raster.getvalue()
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        adapter = NBMediaClientAdapter(
+            NationalLibraryClient(client=http, iiif_image_base_url="https://resolver.test")
+        )
+        result = await adapter.fetch_scaled_page_image(item, page)
+    assert result.canvas.width == 4000
+    assert result.canvas.height == 6000
+    assert result.raster_width == 1800
+    assert result.raster_height == 2700
+    assert len(calls) == 2
+    assert calls[1].endswith("/full/1800,/0/default.jpg")
+
+
+@pytest.mark.asyncio
+async def test_scaled_iiif_rejects_missing_manifest_canvas_before_image(monkeypatch):
+    from apps.api.app.sources import national_library
+
+    item = "937826f97d8d9b80491d69c40f9753a2"
+    called = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        called.append(str(request.url))
+        return httpx.Response(200, json={"sequences": [{"canvases": []}]})
+
+    monkeypatch.setattr(
+        national_library, "validate_public_http_url", lambda _url: None
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        adapter = NBMediaClientAdapter(NationalLibraryClient(client=http))
+        with pytest.raises(NBClientError) as exc:
+            await adapter.fetch_scaled_page_image(item, "URN:NBN:missing")
+    assert exc.value.code == "canvas_geometry_unavailable"
+    assert len(called) == 1
+
+
+@pytest.mark.asyncio
+async def test_scaled_iiif_bad_aspect_ratio_fails_closed(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from apps.api.app.sources import national_library
+
+    item = "937826f97d8d9b80491d69c40f9753a2"
+    page = "URN:NBN:synthetic_001"
+    canvas = f"https://api.nb.no/catalog/v1/iiif/{item}/canvas/{page}"
+    payload = {"sequences": [{"canvases": [
+        {"@id": canvas, "width": 4000, "height": 6000}
+    ]}]}
+    data = io.BytesIO()
+    Image.new("RGB", (1800, 2000), "white").save(data, format="PNG")
+
+    async def allow_public_url(_url: str) -> None:
+        return None
+
+    monkeypatch.setattr(national_library, "validate_public_http_url", allow_public_url)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/manifest"):
+            return httpx.Response(200, json=payload)
+        return httpx.Response(
+            200, headers={"content-type": "image/png"}, content=data.getvalue()
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        adapter = NBMediaClientAdapter(
+            NationalLibraryClient(client=http, iiif_image_base_url="https://resolver.test")
+        )
+        with pytest.raises(NBClientError) as exc:
+            await adapter.fetch_scaled_page_image(item, page)
+    assert exc.value.code == "invalid_scaled_image"
+
+
+
+@pytest.mark.asyncio
+async def test_iiif_native_region_returns_precise_canvas_pixels(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from apps.api.app.sources import national_library
+
+    item = "937826f97d8d9b80491d69c40f9753a2"
+    page = "URN:NBN:synthetic_0001"
+    uri = f"https://api.nb.no/catalog/v1/iiif/{item}/canvas/{page}"
+    manifest = {"sequences": [{"canvases": [
+        {"@id": uri, "width": 4000, "height": 6000}
+    ]}]}
+    data = io.BytesIO()
+    Image.new("RGB", (1600, 1600), "white").save(data, "PNG")
+    requested = []
+
+    async def allow_public(_url: str) -> None:
+        return None
+
+    monkeypatch.setattr(national_library, "validate_public_http_url", allow_public)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        if request.url.path.endswith("/manifest"):
+            return httpx.Response(200, json=manifest)
+        if "/full/0/default.jpg" in request.url.path:
+            return httpx.Response(
+                200, headers={"content-type": "image/png"}, content=data.getvalue()
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        adapter = NBMediaClientAdapter(
+            NationalLibraryClient(client=http, iiif_image_base_url="https://resolver.test")
+        )
+        roi = await adapter.fetch_anchored_page_region(
+            item, page, ["xywh=1200,2800,120,30"]
+        )
+    assert (roi.source_x, roi.source_y) == (460, 2015)
+    assert (roi.raster_width, roi.raster_height) == (1600, 1600)
+    assert requested[1].endswith(
+        f"/{page}/460,2015,1600,1600/full/0/default.jpg"
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_iiif_region_never_fetches_image_with_wrong_canvas():
+    item = "937826f97d8d9b80491d69c40f9753a2"
+    calls = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, json={"sequences": [{"canvases": []}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        adapter = NBMediaClientAdapter(NationalLibraryClient(client=http))
+        with pytest.raises(NBClientError) as exc:
+            await adapter.fetch_anchored_page_region(
+                item, "URN:NBN:unmatched", ["xywh=100,100,40,20"]
+            )
+    assert exc.value.code == "canvas_geometry_unavailable"
+    assert len(calls) == 1

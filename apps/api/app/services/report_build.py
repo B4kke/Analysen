@@ -316,6 +316,7 @@ async def _fetch_mention_citation_rows(
             await session.execute(
                 text("""
                     SELECT e.id AS evidence_id, e.document_id, e.excerpt,
+                           e.locator_type, e.locator,
                            d.source_id, d.canonical_url,
                            d.original_url, d.fetched_at, d.sha256
                     FROM evidence e JOIN documents d ON d.id = e.document_id
@@ -330,6 +331,33 @@ async def _fetch_mention_citation_rows(
     return rows
 
 
+def _safe_native_source_crop(locator: object) -> dict[str, int] | None:
+    """Expose only a bounded, exactly native-sourced rectangle in reports."""
+    if not isinstance(locator, dict):
+        return None
+    if locator.get("page_image_type") != "native_iiif_region":
+        return None
+    crop = locator.get("source_crop")
+    canvas = locator.get("source_canvas")
+    if not isinstance(crop, dict) or not isinstance(canvas, dict):
+        return None
+    if set(crop) != {"x", "y", "w", "h"}:
+        return None
+    if not all(type(crop[k]) is int for k in ("x", "y", "w", "h")):
+        return None
+    if not all(type(canvas.get(k)) is int for k in ("width", "height")):
+        return None
+    if (
+        min(crop["x"], crop["y"]) < 0
+        or min(crop["w"], crop["h"]) <= 0
+        or max(crop["w"], crop["h"]) > 100_000
+        or crop["x"] + crop["w"] > canvas["width"]
+        or crop["y"] + crop["h"] > canvas["height"]
+    ):
+        return None
+    return {key: crop[key] for key in ("x", "y", "w", "h")}
+
+
 def build_mention_citation(row: Mapping[str, Any]) -> ReportCitation:
     """Assemble one mention citation from an evidence+document join row.
 
@@ -338,8 +366,24 @@ def build_mention_citation(row: Mapping[str, Any]) -> ReportCitation:
     evidence/document locators only.
     """
     url = row.get("canonical_url") or row.get("original_url") or None
+    locator = (
+        row.get("locator")
+        if row.get("locator_type") == "nb_article_crop"
+        and row.get("source_id") == "nb_catalog"
+        else None
+    )
+    crop = _safe_native_source_crop(locator)
+    confidence = locator.get("ocr_mean_confidence") if isinstance(locator, dict) else None
+    if (
+        isinstance(confidence, bool)
+        or not isinstance(confidence, (int, float))
+        or not 0 <= confidence <= 100
+    ):
+        confidence = None
     return ReportCitation(
         claim_id=None,
+        source_crop=crop,
+        ocr_confidence=confidence,
         evidence_id=row.get("evidence_id"),
         document_id=row.get("document_id"),
         source_id=row.get("source_id"),

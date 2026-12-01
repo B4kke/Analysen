@@ -13,7 +13,7 @@ All functions are pure (no network, no LLM), bounded, and deduplicating.
 
 import re
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from apps.api.app.domain.nb_media import (
     NBConcreteConcordance,
@@ -114,6 +114,40 @@ def parse_canvas_reference(value: str | None) -> tuple[str, int] | None:
     return item_id, page
 
 
+def parse_nb_iiif_canvas_identity(value: str | None) -> tuple[str, str] | None:
+    """Parse NB's modern exact item-id/page-URN canvas reference.
+
+    Live NB (2026-12-01):
+      https://api.nb.no/catalog/v1/iiif/{32hex item id}/canvas/{URN:NBN:pageid}
+
+    Never match by basename, publication title, guessed page number or
+    untrusted host; same URN under a different catalog item is not enough.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = urlsplit(value.strip())
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != "api.nb.no"
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in (None, 443)
+            or parsed.query
+        ):
+            return None
+        path = unquote(parsed.path)
+    except ValueError:
+        return None
+    match = re.fullmatch(
+        r"/catalog/v1/iiif/([a-fA-F0-9]{32})/canvas/(URN:NBN:[A-Za-z0-9_.:-]{1,480})",
+        path,
+    )
+    if not match:
+        return None
+    return match.group(1).lower(), match.group(2)
+
+
 def match_page_anchors(
     anchor_pairs: list[tuple[str, str]],
     *,
@@ -124,9 +158,10 @@ def match_page_anchors(
 ) -> list[str]:
     """Select the ``xywh`` anchors belonging to one fragment page.
 
-    Exact ``page_urn`` equality wins. Otherwise an anchor whose canvas URL
-    resolves to the same item or issue identifier and canvas number as the
-    fragment's ``(item_id/issue_urn, page_number)`` is accepted: live NB
+    Exact ``page_urn`` equality wins; modern NB canvas URLs must match
+    both the exact 32-hex item id and full page URN. Legacy canvas URLs
+    may resolve using the same item/issue id and explicit page number.
+    Live NB
     canvas targets may carry the issue-level identifier rather than the
     item id. Anything else is excluded: anchors from other items, issues
     or pages never leak into a mention. Order is preserved and duplicates
@@ -144,6 +179,16 @@ def match_page_anchors(
         if cleaned_urn is not None and anchor_urn_clean == cleaned_urn:
             if xywh_clean not in matched:
                 matched.append(xywh_clean)
+            continue
+        # Real IIIF links carry the exact pageid in the canvas path,
+        # alongside a separate catalog item hash. Prefer this explicit pair.
+        modern_canvas = parse_nb_iiif_canvas_identity(anchor_urn_clean)
+        if (
+            modern_canvas is not None
+            and modern_canvas == (cleaned_item, cleaned_urn)
+            and xywh_clean not in matched
+        ):
+            matched.append(xywh_clean)
             continue
         if not isinstance(page_number, int):
             continue
@@ -166,6 +211,22 @@ def _fragment_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(entries, list):
             return [entry for entry in entries if isinstance(entry, dict)]
     return []
+
+
+def _page_number_from_item_urn(page_urn: str, item_id: str) -> int | None:
+    """Recover page ordinal only from a strict item-URN suffix.
+
+    Fragment pageid can omit pageNumber. Do not infer from arbitrary trailing
+    digits (which may encode issue dates or unrelated identifiers): the page
+    URN must equal `<exact item id>_<positive decimal page index>`.
+    """
+    if not page_urn.startswith(item_id + "_"):
+        return None
+    suffix = page_urn[len(item_id) + 1:]
+    if not re.fullmatch(r"[0-9]{1,6}", suffix):
+        return None
+    ordinal = int(suffix)
+    return ordinal if ordinal > 0 else None
 
 
 def parse_content_fragments(
@@ -201,6 +262,8 @@ def parse_content_fragments(
         page_number = _coerce_page_number(
             _first_present(entry, "page", "pageNumber", "page_number", "side", "n")
         )
+        if page_number is None:
+            page_number = _page_number_from_item_urn(page_urn_str, cleaned_item)
         locators.append(
             NBPageLocator(
                 item_id=cleaned_item,

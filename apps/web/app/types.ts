@@ -75,6 +75,8 @@ export type ResearchState = {
   enqueued_at: string | null;
   started_at: string | null;
   completed_at: string | null;
+  heartbeat_at?: string | null;
+  heartbeat_status?: "not_applicable" | "fresh" | "stale" | "missing" | "unavailable";
   summary: ResearchSummary | null;
   error_code: string | null;
   legacy_activity: boolean;
@@ -162,6 +164,8 @@ export type MediaMention = {
 };
 
 export type ReportCitation = {
+  source_crop?: { x: number; y: number; w: number; h: number } | null;
+  ocr_confidence?: number | null;
   claim_id: string | null;
   evidence_id: string | null;
   document_id: string | null;

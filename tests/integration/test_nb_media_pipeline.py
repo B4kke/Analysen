@@ -526,6 +526,9 @@ async def test_adapter_fetch_page_image_contract(monkeypatch) -> None:
         return NBMediaClientAdapter(client), client
 
     async def image_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith(
+            f"/{PERMITTED_PAGE_URN}/full/full/0/default.jpg"
+        ), "NB IIIF 2.x image size URL must not regress to unsupported /max/"
         return httpx.Response(
             200, headers={"content-type": "image/jpeg"}, content=b"\xff\xd8\xff\xe0jpeg"
         )
@@ -739,6 +742,8 @@ async def test_permitted_crop_links_mention_evidence_and_report_citation(
     assert citation.url == f"https://api.nb.no/catalog/v1/items/{PERMITTED_ITEM_ID}"
     assert citation.excerpt is not None and "Maylen" in citation.excerpt
     assert citation.sha256 is not None
+    assert citation.source_crop is None  # Full-size test page, no native-ROI origin.
+    assert citation.ocr_confidence == 95.0
 
     image_response = await http.get(
         f"/api/v1/investigations/{investigation_id}/media/image/{document_id}"
@@ -748,6 +753,10 @@ async def test_permitted_crop_links_mention_evidence_and_report_citation(
     assert image_response.headers["content-disposition"] == "inline"
     assert image_response.headers["x-content-type-options"] == "nosniff"
     assert hashlib.sha256(image_response.content).hexdigest() == citation.sha256
+    raw_url = f"/api/v1/investigations/{investigation_id}/evidence/{evidence_id}/raw"
+    permitted_raw = await http.get(raw_url)
+    assert permitted_raw.status_code == 200
+    assert permitted_raw.content == image_response.content
 
     html_response = await http.get(
         f"/api/v1/investigations/{investigation_id}/report.html"
@@ -783,6 +792,7 @@ async def test_permitted_crop_links_mention_evidence_and_report_citation(
         f"/api/v1/investigations/{investigation_id}/media/image/{document_id}"
     )
     assert provenance_denied.status_code == 404
+    assert (await http.get(raw_url)).status_code == 404
 
     async with factory() as session:
         await session.execute(
@@ -802,6 +812,7 @@ async def test_permitted_crop_links_mention_evidence_and_report_citation(
         f"/api/v1/investigations/{investigation_id}/media/image/{document_id}"
     )
     assert policy_denied.status_code == 404
+    assert (await http.get(raw_url)).status_code == 404
 
     bare = [m for m in document.media_mentions if m.page_urn == RESTRICTED_PAGE_URN]
     assert len(bare) == 1
@@ -929,17 +940,12 @@ async def test_original_url_bridge_completes_through_safe_fetcher(
     only the fetch transport faked; scope/trigger/provenance gates are real.
     """
     from apps.api.app.services.url_canonicalization import FetchResult
+    from tests.web_result_fixture import web_result_fixture
 
     async def fake_fetch(url: str) -> FetchResult:
         assert url == "https://nettavis.test/artikkel/1"
-        return FetchResult(
-            url=url,
-            final_url=url,
-            content="<html><body>Nettavis artikkeltekst</body></html>",
-            content_type="text/html",
-            status_code=200,
-            metadata={},
-            error=None,
+        return web_result_fixture(
+            url, b"<html><body>Nettavis artikkeltekst</body></html>", "Nettavis artikkeltekst"
         )
 
     http, created, factory = nb_pipeline_client
@@ -1162,3 +1168,89 @@ async def test_media_identity_match_bridges_to_verified_claim(nb_pipeline_client
     assert stored_state == "MATCH"
     assert stored_claim["predicate"] == "media_mention"
     assert stored_claim["status"] == "SUPPORTED"
+
+
+
+async def test_native_roi_evidence_links_absolute_canvas_crop_in_postgres(
+    nb_pipeline_client,
+) -> None:
+    """Native IIIF ROI source coordinates survive real Document/Evidence writes."""
+    import io
+
+    from PIL import Image
+
+    from apps.api.app.services.executors import nb_media as executor
+    from apps.api.app.services.executors.nb_media import NBAccessVerdict
+    from apps.api.app.services.nb_article_extract import NBOcrWord
+
+    http, created, factory = nb_pipeline_client
+    case_id = await _create_company(http, created, name="Syntetisk kildeprovenance AS")
+    buffer = io.BytesIO()
+    Image.new("RGB", (400, 300), color="white").save(buffer, format="PNG")
+
+    def page_ocr(_raw: bytes) -> list[NBOcrWord]:
+        return [
+            NBOcrWord(text="Sol", x=100, y=40, w=40, h=18, confidence=95.0),
+            NBOcrWord(text="plan", x=180, y=40, w=70, h=18, confidence=95.0),
+        ]
+
+    def crop_ocr(_raw: bytes) -> list[NBOcrWord]:
+        return [
+            NBOcrWord(text="Sol", x=5, y=5, w=40, h=18, confidence=95.0),
+            NBOcrWord(text="plan", x=85, y=5, w=70, h=18, confidence=95.0),
+        ]
+
+    async with factory() as session:
+        document_id, excerpt, evidence_id = await executor._extract_and_persist_crop(
+            session, uuid.UUID(case_id),
+            item_id=PERMITTED_ITEM_ID,
+            issue_urn="URN:NBN:synthetic",
+            page_urn=PERMITTED_PAGE_URN,
+            page_number=1,
+            publication="Syntetisk",
+            issued_at="1881-04-04",
+            source_url=f"https://api.nb.no/catalog/v1/items/{PERMITTED_ITEM_ID}",
+            query="Sol plan",
+            anchors=["xywh=400,240,120,20"],
+            page_bytes=buffer.getvalue(),
+            verdict=NBAccessVerdict(
+                access_class="PUBLIC_REUSE",
+                license_code="CC0",
+                allow_page_fetch=True,
+                allow_derived_crop=True,
+                allow_report_embed=True,
+            ),
+            upstream_license=None,
+            canvas_size=(1600, 1200),
+            native_region=(300, 200, 400, 300),
+            page_ocr_fn=page_ocr,
+            crop_ocr_fn=crop_ocr,
+        )
+        assert document_id is not None and evidence_id is not None
+        assert excerpt and "Sol" in excerpt
+        await session.commit()
+
+    async with factory() as session:
+        row = (
+            await session.execute(
+                text("SELECT locator, structured_value FROM evidence WHERE id = :id"),
+                {"id": evidence_id},
+            )
+        ).mappings().one()
+        locator = row["locator"]
+        assert locator["xywh"] == ["xywh=400,240,120,20"]
+        assert locator["raster_anchor"] == "xywh=100,40,120,20"
+        assert locator["page_image_type"] == "native_iiif_region"
+        assert locator["source_canvas"] == {"width": 1600, "height": 1200}
+        assert locator["native_region_origin"] == {"x": 300, "y": 200}
+        crop = locator["crop"]
+        source_crop = locator["source_crop"]
+        assert source_crop == {
+            "x": crop["x"] + 300,
+            "y": crop["y"] + 200,
+            "w": crop["w"],
+            "h": crop["h"],
+        }
+        assert row["structured_value"]["source_crop"] == source_crop
+        assert source_crop["x"] + source_crop["w"] <= 1600
+        assert source_crop["y"] + source_crop["h"] <= 1200

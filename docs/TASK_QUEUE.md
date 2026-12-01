@@ -352,8 +352,116 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Verifisert 2026-09-19:** Opprettelse med minst ett valgt søkeområde auto-starter research; detaljsiden skiller REQUESTED, ENQUEUED og RUNNING uten å fremstille kø som worker-kjøring, viser jobb-/fasetidspunkter og bruker fasefremdrift i stedet for en oppdiktet totalprosent. Siste code-head ble validert i CI run #271: Alembic/Ruff/mypy grønne, 596 passed / 5 skipped, Next.js build grønt og ny Playwright/Chromium-gate bestod hele 390×844-flyten med auto-start, eksplisitt ENQUEUED/RUNNING, terminalstatus, stale/recovery, rapport og rerun.
 
 ### AQ-042 — Worker-heartbeat og live aktivitetsstrøm
-**Status:** READY
+**Status:** IN_PROGRESS
 **Prioritet:** P1
 **Avhenger av:** AQ-041
 **Leveranse:** Ekte liveness-signal fra worker under RUNNING og en lett event-/SSE-strøm til web som kan vise siste aktivitet uten polling av uendret status. Signalet skal beskrive offentlig arbeidsfase/checkpoint, aldri modellens skjulte resonnering.
 **Acceptance:** UI kan skille «worker startet» fra «nylig heartbeat mottatt» og «ingen fersk heartbeat» uten å terminalisere jobben på gjetning; reconnect er robust; heartbeat knyttes til korrekt job_id og stopper ved terminaltilstand; tests dekker stale heartbeat, reconnect og kryss-jobb-isolasjon.
+
+
+### AQ-043 — V2, source-gate og intel-first gjennomgang
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Avhenger av:** AQ-024, AQ-041
+**Leveranse:** OpenCode V2 er eksplisitt standard; source-router respekterer konfigurerte switches ved eksekvering av BRREG, SearXNG og NB; funn vises før teknisk aktivitet og grupperes etter kildebelegg/motstrid.
+**Acceptance:** CI grønn, deaktivert kilde når aldri adapteren, 390px smoke grønn, lokal opencode V2 agent-/skill-lasting verifisert. Separat live-kildekontroll kreves.
+
+### AQ-044 — Full funksjons- og kildeverifikasjon
+**Status:** READY
+**Prioritet:** P0
+**Avhenger av:** AQ-043
+**Leveranse:** Kartlegg konfigurert kilde vs adapter vs executor vs direkte API; ikke presenter katalogoppføringer som fungerende automatiserte integrasjoner. Verifiser tilgang, provenance, reelle feilstater og dekning med syntetiske virksomheter/offentlige institusjoner. Test også jobbliveness, scope, rapporteksport og mobil GUI. Ingen utvidelse av personkartlegging eller tilgangskontroller.
+**Acceptance:** dokumentert testmatrise med resultat per faktisk rute, ratebegrensede live-smokes, end-to-end med DB/worker og eksplisitte gaps for utilgjengelige kilder.
+
+
+### AQ-045 — Integrity og kildepolicy på alle innganger
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Avhenger av:** AQ-043
+**Leveranse:** Opptak av kjente lead-typer og direkte BRREG-ruter respekterer source switches; inventory-refresh blokkeres ved deaktivert kilde; PDF-ekstraksjon nekter endret råmateriale. GUI skiller scope fra faktisk automatisert støtte.
+**Acceptance:** Nye regressjonstester for disabled upstream, opptak, manipulert PDF og DELETE-CORS; hele CI grønn. Ingen nye personkilder eller policy-utvidelser.
+
+
+### AQ-046 — Web-original og korrekt discovery-dekning
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** Web-eksekutor lagrer hash-verifiserte originalbytes, ekstrahert tekst separat og faktisk hentetid. PDF går ikke gjennom HTML-ekstraksjon. SearXNG-discovery teller ikke som innhentet dokument. Ingen snippets blir evidens.
+**Acceptance:** Regression for derived-only/unverifiable response, raw-vs-derived bytes, discovery query classes/counts and existing NB bridge. Full CI required.
+
+
+### AQ-047 — NB lokal crop-validering og rettighetskontroll
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** Lokal ikke-transitiv crop, hel-token romlig validering, OCR/pikselbudsjett, feilgrasiøs bildeinnhenting og rettighetskontroll for råfil. Kildebelegg beskriver algoritme og partial context.
+**Acceptance:** Regresjoner for adskilte treff, substring, feil rekkefølge, korte/avkortede OCR-utdrag, falsk lisens, manglende provenance og report/raw eksport; komplett CI. Native OCR mot offentlig dokument og canvas-dimensjonskontrakt skal kontrolleres separat.
+
+
+### AQ-048 — NB native and live contract verification
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Avhenger av:** AQ-047
+**Leveranse:** Separate native Norwegian OCR smoke plus NB-only live Catalog/fragment/IIIF/page correlation checks with explicit reuse gate. Diagnostic counts only; do not equate locator access to actual reusable full article.
+**Acceptance:** Fixture CI, native OCR smoke, positive page correlation on a public institutional topic; actual licensed image and crop result explicitly recorded if available. No false pass for unreadable or unlicensed material.
+
+
+### AQ-049 — Live contentfragments kontrakt og sikker korrelasjon
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** `q/fragments/fragSize` for NB, typeriktig sidebudsjett, verifiserbar URN-bundet page ordinal, regresjon mot HTTP 400.
+**Acceptance:** GitHub full CI grønn; NB live contract returnerer vellykket fragment-kall og side-korrelasjon for offentlig institusjon uten nettverks-/copyright-omgåelse.
+
+
+### AQ-050 — OCR-basert kolonneavgrensning
+**Status:** IN_PROGRESS
+**Prioritet:** P1
+**Leveranse:** Deterministisk, konservativ segmentering av kolonnelokale avissnitt og validering med syntetisk tospaltet side; fallback når layout ikke kan fastslås.
+**Acceptance:** Native OCR og full CI, ingen tekst fra nabospalte; ingen automatisk klassifisering som full artikkel.
+
+
+### AQ-051 — Moderne NB IIIF canvas korrelasjon
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** Eksakt kobling av katalogens item hash og pageid fra contentfragments til moderne IIIF canvas. Ingen heuristikk basert på sidetall eller avisnavn.
+**Acceptance:** Syntetiske negative tester og NB live fragment/anker korrelasjon. Rettskontroll før enhver bildehenvendelse opprettholdes.
+
+
+### AQ-052 — NB IIIF bilde-URL på original oppløsning
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** Image API 2.x-kompatibel bildeadresse, test av nøyaktig URL og bevaring av originale kildepiksler under grenseverdier.
+**Acceptance:** Live, rettighetsgodkjent bildekall uten HTTP 400; byte/piksel/timeoutgrenser, full CI, native OCR test og korrekt ikke-verifisert status ved for store bilder.
+
+
+### AQ-053 — IIIF manifest-verifisert nedskalert side
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** Parse eksakt canvas-ID og canvas-mål fra IIIF manifest, projiser `xywh` med rasjonell aritmetikk, kontrollert live-probe av metadata. Resized bildekall, kildebelegg og faktisk OCR gjenstår.
+**Acceptance:** Live dokumentert dimensjonskobling, nedskalert bilde under byte-/pixelgrense, originale kildemål og transform publisert som dokumentprovenance, reell OCR uten å forveksle bildederivat med original.
+
+
+### AQ-054 — Produsert skalert avisutsnitt
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** Selektiv skalering kun etter typed image-too-large, eksakt manifest-binding, validerte bitmap-dimensjoner, rasjonell ankermapping, rettighetskontroll før nye kall, image-derivative provenance.
+**Acceptance:** Live godkjent scaled fetch, korrekt transform, OCR crop og report-citation; negative tester for falsk canvas og lisens; komplett CI.
+
+
+### AQ-055 — Native anchor ROI fremfor uleselig nedskalering
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** IIIF 2.x region→native pixels med eksakt kildeoffset og streng dimensjonskontroll; bounded 1600² og ingen helside-rålagring.
+**Acceptance:** Live returnerer gyldig ROI og OCR med norsk modell; korrekt originalkoordinat i evidens og negativer mot fremmed canvas/ROI. Den kanoniske produksjonsruten må kobles inn etter live-verifikasjon.
+
+
+### AQ-056 — Dekodet rasterbudsjett og native ROI i worker
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** Faktisk byte-/pixelgrense før OCR og rettighetsvalidert native ROI fallback i worker, med original canvas og ROI-offset i evidens. Skalering kun ved ROI-unavailable.
+**Acceptance:** Live NB bilde/safe crop, regressjoner for over-45-MP-funksjon og rapportbelegg; full CI.
+
+
+### AQ-057 — Opphav og OCR-kvalitet i mediekort
+**Status:** IN_PROGRESS
+**Prioritet:** P1
+**Leveranse:** Knytt NB Evidence.locator.source_crop og OCR-diagnostikk til typed report og GUI, aldri vis source_crop ved skalert bilde eller utilstrekkelig provenance.
+**Acceptance:** Real PostgreSQL/API report roundtrip, TypeScript build, Playwright-smoke, negative unit tests.
