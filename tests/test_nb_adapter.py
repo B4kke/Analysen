@@ -800,7 +800,8 @@ class TestModernNBCanvasCorrelation:
 
     def test_exact_real_shape_correlates_without_page_number(self):
         from apps.api.app.services.nb_article_locator import (
-            match_page_anchors, parse_nb_iiif_canvas_identity,
+            match_page_anchors,
+            parse_nb_iiif_canvas_identity,
         )
 
         assert parse_nb_iiif_canvas_identity(self.URI) == (self.ITEM, self.PAGE)
