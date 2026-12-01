@@ -92,3 +92,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — AQ-054: implementert skalert IIIF-fallback ved image_too_large, streng manifest-binding/aspect-ratio, kildetro koordinat-reprojeksjon, separat rettighetsgate og eksplisitt avledet raster-provenance. Full integrert CI og live bilde-OCR ikke verifisert ennå.
 
 - 2026-12-01 — AQ-054 live-kontrakten prøver nå skalert raster bare etter eksplisitt image_too_large; rapporterer original/transformert ankerantall og status, og sammenligner aldri 1800 px med original full-resolution-kilde uten manifesttransform. Kildekontrakttester med MockTransport dekker positiv skalert respons og avvist fremmed canvas.
+
+- 2026-12-01 — CI QA: korrigert Ruff-isort på geometry tests, import av NBMediaClientAdapter i skalert-mock, negative kodekontrakttester. Oppdaterte kliniske testkrav uten å hevde live-bilde verifisert.

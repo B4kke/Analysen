@@ -27,8 +27,9 @@ from apps.api.app.services.nb_article_locator import (
     parse_xywh,
 )
 from apps.api.app.sources.national_library import (
-    NationalLibraryClient,
     NBClientError,
+    NBMediaClientAdapter,
+    NationalLibraryClient,
     parse_catalog_search_payload,
 )
 
