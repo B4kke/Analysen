@@ -504,3 +504,7 @@ Live-test `scripts/nb_live_document_smoke.py` skiller nå native bilde, skalert 
 
 ### Negative regresjoner for rastertransform
 Syntetisk 1600×1200 canvas med 400×300 raster transformerer originalt `xywh=400,240,480,80` nøyaktig til `xywh=100,60,120,20` samtidig som originalankeret beholdes uendret i evidens-lokatoren. Tester blokkerer nettverk på nektet rettighet og avviser manifest/bilder med avvikende aspect ratio. Ingen full-artikkelstatus utledes av dette.
+
+
+### Native region around an anchor
+IIIF Image API 2.x støtter `/{x},{y},{w},{h}/full/0/default.jpg`. En ny bounded native ROI-pipeline prøver et inntil 1600×1600 piksel kildeområde rundt første gyldige anker, kun etter verifisert manifest-/side-ID og rettighetsbeslutning. Dette gir mye bedre tekstpiksler enn nedskalert helside, uten å laste ned hele 5841×8337-siden. Den faktiske responsen må være nøyaktig de etterspurte native pikseldimensjonene; ellers avvises den. Verifisering i live-testing før full produksjonsbruk.

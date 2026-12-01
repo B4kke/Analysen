@@ -20,6 +20,17 @@ class CanvasGeometry:
 
 
 @dataclass(frozen=True)
+class NativeRegionPage:
+    """Unresized rectangle from an original canvas, not the whole page."""
+    raw_bytes: bytes
+    canvas: CanvasGeometry
+    source_x: int
+    source_y: int
+    raster_width: int
+    raster_height: int
+
+
+@dataclass(frozen=True)
 class ScaledPage:
     """Fetched page raster is a DERIVATIVE, not the native full-size page."""
     raw_bytes: bytes
@@ -97,3 +108,47 @@ def project_anchors(
         if value not in projected:
             projected.append(value)
     return projected
+
+
+
+def local_native_region(
+    anchors: list[str], *, canvas: CanvasGeometry, max_edge: int = 1600,
+) -> tuple[int, int, int, int] | None:
+    """Bounded original-resolution neighbourhood of the first valid anchor."""
+    if max_edge < 128 or max_edge > 1800:
+        return None
+    width, height = min(max_edge, canvas.width), min(max_edge, canvas.height)
+    for anchor in anchors[:500]:
+        box = parse_xywh(anchor)
+        if box is None:
+            continue
+        x, y, w, h = box
+        if x + w > canvas.width or y + h > canvas.height:
+            continue
+        if w > width or h > height:
+            continue
+        x0 = min(canvas.width - width, max(0, x + w // 2 - width // 2))
+        y0 = min(canvas.height - height, max(0, y + h // 2 - height // 2))
+        if x0 <= x and x + w <= x0 + width and y0 <= y and y + h <= y0 + height:
+            return x0, y0, width, height
+    return None
+
+
+def translate_native_region_anchors(
+    anchors: list[str], *, x0: int, y0: int, width: int, height: int,
+) -> list[str]:
+    """Exact subtraction of native canvas offset; no scaling, no interpolation."""
+    if x0 < 0 or y0 < 0 or width <= 0 or height <= 0:
+        return []
+    found: list[str] = []
+    for anchor in anchors[:500]:
+        parsed = parse_xywh(anchor)
+        if parsed is None:
+            continue
+        x, y, w, h = parsed
+        if x < x0 or y < y0 or x + w > x0 + width or y + h > y0 + height:
+            continue
+        value = f"xywh={x - x0},{y - y0},{w},{h}"
+        if value not in found:
+            found.append(value)
+    return found

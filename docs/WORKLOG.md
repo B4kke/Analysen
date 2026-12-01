@@ -96,3 +96,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — CI QA: korrigert Ruff-isort på geometry tests, import av NBMediaClientAdapter i skalert-mock, negative kodekontrakttester. Oppdaterte kliniske testkrav uten å hevde live-bilde verifisert.
 
 - 2026-12-01 — La til scaled image negative/positive regressjoner: kildeanker vs rasteranker og canvas-data i belegg, rettighetsnekt før nettverk, avvikende resized aspect ratio.
+
+- 2026-12-01 — La til manifest-bundet native ROI i NB adapter og begrenset live-test: 1600×1600 kildepiksler, nøyaktig xywh offset, streng responsdimensjon, sekundær scaled fallback. Ingen original helside beholdes. Live akseptanse av ROI avventes.

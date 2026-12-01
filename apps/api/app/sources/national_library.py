@@ -34,7 +34,9 @@ from apps.api.app.services.nb_article_locator import (
     parse_original_url,
 )
 from apps.api.app.services.nb_iiif_geometry import (
+    NativeRegionPage,
     ScaledPage,
+    local_native_region,
     manifest_canvas_geometry,
 )
 
@@ -682,8 +684,43 @@ class NBMediaClientAdapter:
             raise NBClientError("invalid_scaled_image", "Unexpected resized raster width")
         return ScaledPage(raw, canvas, width, height)
 
+    async def fetch_anchored_page_region(
+        self, item_id: str, page_urn: str, anchors: list[str],
+    ) -> NativeRegionPage:
+        """Get bounded native-pixel neighbourhood after exact manifest match."""
+        from apps.api.app.services.nb_article_extract import (
+            NBExtractError,
+            page_image_size,
+        )
+
+        manifest = await self._wrapped().get_iiif_manifest(item_id)
+        canvas = manifest_canvas_geometry(
+            manifest, item_id=item_id, page_urn=page_urn
+        )
+        if canvas is None:
+            raise NBClientError(
+                "canvas_geometry_unavailable", "No exact canvas geometry"
+            )
+        native_box = local_native_region(anchors, canvas=canvas)
+        if native_box is None:
+            raise NBClientError("invalid_native_anchor", "No in-bounds exact source anchor")
+        raw = await self.fetch_page_image(page_urn, native_region=native_box)
+        try:
+            width, height = page_image_size(raw)
+        except NBExtractError as exc:
+            raise NBClientError("invalid_native_region", exc.code) from exc
+        if (width, height) != native_box[2:]:
+            raise NBClientError(
+                "invalid_native_region", "ROI raster differs from requested pixels"
+            )
+        return NativeRegionPage(raw, canvas, native_box[0], native_box[1], width, height)
+
     async def fetch_page_image(
-        self, page_urn: str, *, requested_width: int | None = None,
+        self,
+        page_urn: str,
+        *,
+        requested_width: int | None = None,
+        native_region: tuple[int, int, int, int] | None = None,
     ) -> bytes:
         """Fetch original page image bytes from the IIIF resolver (bounded).
 
@@ -700,9 +737,19 @@ class NBMediaClientAdapter:
         if requested_width is not None and not 256 <= requested_width <= 2048:
             raise NBClientError("invalid_size", "Scaled IIIF width exceeds bounds")
         size_selector = "full" if requested_width is None else f"{requested_width},"
+        region_selector = "full"
+        if native_region is not None:
+            x, y, w, h = native_region
+            if (
+                min(x, y) < 0 or min(w, h) < 1
+                or w > 1800 or h > 1800
+                or w * h > 3_240_000
+            ):
+                raise NBClientError("invalid_region", "IIIF ROI exceeds native crop budget")
+            region_selector = f"{x},{y},{w},{h}"
         current = (
             f"{self._wrapped().iiif_image_base_url}/"
-            f"{quote(cleaned, safe=':')}/full/{size_selector}/0/default.jpg"
+            f"{quote(cleaned, safe=':')}/{region_selector}/{size_selector}/0/default.jpg"
         )
         visited: set[str] = set()
         for _hop in range(MAX_PAGE_IMAGE_REDIRECTS + 1):

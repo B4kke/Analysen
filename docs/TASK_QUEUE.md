@@ -444,3 +444,10 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Prioritet:** P0
 **Leveranse:** Selektiv skalering kun etter typed image-too-large, eksakt manifest-binding, validerte bitmap-dimensjoner, rasjonell ankermapping, rettighetskontroll før nye kall, image-derivative provenance.
 **Acceptance:** Live godkjent scaled fetch, korrekt transform, OCR crop og report-citation; negative tester for falsk canvas og lisens; komplett CI.
+
+
+### AQ-055 — Native anchor ROI fremfor uleselig nedskalering
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** IIIF 2.x region→native pixels med eksakt kildeoffset og streng dimensjonskontroll; bounded 1600² og ingen helside-rålagring.
+**Acceptance:** Live returnerer gyldig ROI og OCR med norsk modell; korrekt originalkoordinat i evidens og negativer mot fremmed canvas/ROI. Den kanoniske produksjonsruten må kobles inn etter live-verifikasjon.

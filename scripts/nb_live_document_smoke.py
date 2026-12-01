@@ -26,6 +26,7 @@ from apps.api.app.services.nb_article_locator import (
 from apps.api.app.services.nb_iiif_geometry import (
     manifest_canvas_geometry,
     project_anchors,
+    translate_native_region_anchors,
 )
 from apps.api.app.sources.national_library import (
     NationalLibraryClient,
@@ -194,28 +195,49 @@ async def run() -> dict[str, Any]:
                     if exc.code != "image_too_large":
                         raise
                     try:
-                        async with asyncio.timeout(50):
-                            derivative = await adapter.fetch_scaled_page_image(
-                                candidate.item_id, page.page_urn
+                        async with asyncio.timeout(45):
+                            roi = await adapter.fetch_anchored_page_region(
+                                candidate.item_id, page.page_urn, matches
                             )
-                    except NBClientError as resized_error:
-                        item["image"] = {
-                            "status": "failed",
-                            "code": "scaled_" + resized_error.code,
-                            "http_status": resized_error.status_code,
-                            "native_failed": "image_too_large",
+                        original = roi.raw_bytes
+                        raster_anchors = translate_native_region_anchors(
+                            matches,
+                            x0=roi.source_x,
+                            y0=roi.source_y,
+                            width=roi.raster_width,
+                            height=roi.raster_height,
+                        )
+                        item["image_region"] = {
+                            "status": "passed",
+                            "x": roi.source_x, "y": roi.source_y,
+                            "width": roi.raster_width, "height": roi.raster_height,
                         }
-                        continue
-                    original = derivative.raw_bytes
-                    raster_anchors = project_anchors(
-                        matches, canvas=derivative.canvas,
-                        image_width=derivative.raster_width,
-                        image_height=derivative.raster_height,
-                    )
+                        scaled = False
+                    except NBClientError as roi_error:
+                        item["image_region"] = failure(roi_error)
+                        try:
+                            async with asyncio.timeout(50):
+                                derivative = await adapter.fetch_scaled_page_image(
+                                    candidate.item_id, page.page_urn
+                                )
+                        except NBClientError as resized_error:
+                            item["image"] = {
+                                "status": "failed",
+                                "code": "scaled_" + resized_error.code,
+                                "http_status": resized_error.status_code,
+                                "native_failed": "image_too_large",
+                            }
+                            continue
+                        original = derivative.raw_bytes
+                        raster_anchors = project_anchors(
+                            matches, canvas=derivative.canvas,
+                            image_width=derivative.raster_width,
+                            image_height=derivative.raster_height,
+                        )
+                        scaled = True
                     if not raster_anchors:
                         item["image"] = {"status": "failed", "code": "anchor_transform_failed"}
                         continue
-                    scaled = True
                 width, height = page_image_size(original)
                 item["image"] = {
                     "status": "passed",
