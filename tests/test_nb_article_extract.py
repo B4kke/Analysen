@@ -875,3 +875,70 @@ async def test_scaled_fetch_rechecks_rights_before_network():
             ForbiddenFetcher(), NBAccessVerdict(allow_page_fetch=False),
             "937826f97d8d9b80491d69c40f9753a2", "URN:NBN:synthetic_0001",
         )
+
+
+
+@pytest.mark.asyncio
+async def test_native_region_crop_persists_canvas_origin_and_exact_raster_xywh(monkeypatch):
+    import uuid
+
+    from apps.api.app.services.executors import nb_media as executor
+    from apps.api.app.services.executors.nb_media import NBAccessVerdict
+
+    captured = {}
+    document_id, evidence_id = uuid.uuid4(), uuid.uuid4()
+
+    async def fake_persist(_session, _case_id, **kwargs):
+        captured.update(kwargs)
+        return document_id, evidence_id
+
+    monkeypatch.setattr(executor, "_persist_crop_document", fake_persist)
+    monkeypatch.setattr(
+        executor, "store_raw_bytes",
+        lambda payload: (hashlib.sha256(payload).hexdigest(), "synthetic-key")
+    )
+    result = await executor._extract_and_persist_crop(
+        object(), uuid.uuid4(),
+        item_id="937826f97d8d9b80491d69c40f9753a2",
+        issue_urn="URN:NBN:synthetic", page_urn="URN:NBN:synthetic_0001",
+        page_number=1, publication="Syntetisk", issued_at="1881-04-04",
+        source_url=None, query="Sol plan",
+        anchors=["xywh=400,240,120,20"],
+        page_bytes=_synthetic_page(400, 300),
+        canvas_size=(1600, 1200),
+        native_region=(300, 200, 400, 300),
+        verdict=NBAccessVerdict(
+            access_class="PUBLIC_REUSE", allow_page_fetch=True, allow_derived_crop=True,
+        ),
+        upstream_license=None,
+        page_ocr_fn=lambda _page: [_word("Sol", 100, 40), _word("plan", 180, 40)],
+        crop_ocr_fn=lambda _crop: [_word("Sol", 5, 5), _word("plan", 85, 5)],
+    )
+    assert result[0] == document_id
+    assert captured["anchors"] == ["xywh=400,240,120,20"]
+    region = captured["extraction"].region
+    assert region.anchor_xywh == "xywh=100,40,120,20"
+    assert region.native_source_x == 300
+    assert region.native_source_y == 200
+    assert (region.canvas_width, region.canvas_height) == (1600, 1200)
+
+
+@pytest.mark.asyncio
+async def test_native_region_denied_before_request():
+    from apps.api.app.services.executors.nb_media import (
+        NBAccessVerdict,
+        NBPageFetchDenied,
+        fetch_permitted_native_region,
+    )
+
+    class Forbidden:
+        async def fetch_anchored_page_region(self, *_args):
+            pytest.fail("Denied NB item must never fetch native pixels")
+
+    with pytest.raises(NBPageFetchDenied):
+        await fetch_permitted_native_region(
+            Forbidden(), NBAccessVerdict(allow_page_fetch=False),
+            "937826f97d8d9b80491d69c40f9753a2",
+            "URN:NBN:synthetic_0001",
+            ["xywh=400,240,120,20"],
+        )

@@ -102,3 +102,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — AQ-055 lagt til både ren geometri/coordinate translation test og MockTransport-tests for native IIIF ROI med 1600×1600 raster. Avvisning av ikke-matchende manifest stopper alle image-GET-kall.
 
 - 2026-12-01 — Rettet vesentlig funn: original raster overstiger 45 MP selv når komprimerte byte passer under 32 MiB; derfor traff ikke opprinnelig fallback. Integrerte byte-/pixel-budget fallback: native ROI først, skalering deretter, aldri uten manifest og rettighetskontroll. Live-verifikasjon kreves.
+
+- 2026-12-01 — Negative/positive tests for native IIIF region provenance: preserve original source xywh, exact raster-local xywh, original canvas, ROI origin; denial blocks network.
