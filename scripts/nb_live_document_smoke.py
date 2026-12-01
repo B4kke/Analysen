@@ -193,10 +193,19 @@ async def run() -> dict[str, Any]:
                 except NBClientError as exc:
                     if exc.code != "image_too_large":
                         raise
-                    async with asyncio.timeout(50):
-                        derivative = await adapter.fetch_scaled_page_image(
-                            candidate.item_id, page.page_urn
-                        )
+                    try:
+                        async with asyncio.timeout(50):
+                            derivative = await adapter.fetch_scaled_page_image(
+                                candidate.item_id, page.page_urn
+                            )
+                    except NBClientError as resized_error:
+                        item["image"] = {
+                            "status": "failed",
+                            "code": "scaled_" + resized_error.code,
+                            "http_status": resized_error.status_code,
+                            "native_failed": "image_too_large",
+                        }
+                        continue
                     original = derivative.raw_bytes
                     raster_anchors = project_anchors(
                         matches, canvas=derivative.canvas,
