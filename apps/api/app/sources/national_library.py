@@ -699,10 +699,10 @@ class NBMediaClientAdapter:
             raise NBClientError("invalid_page_urn", "page image fetch requires a page urn")
         if requested_width is not None and not 256 <= requested_width <= 2048:
             raise NBClientError("invalid_size", "Scaled IIIF width exceeds bounds")
-        size = "full" if requested_width is None else f"{requested_width},"
+        size_selector = "full" if requested_width is None else f"{requested_width},"
         current = (
             f"{self._wrapped().iiif_image_base_url}/"
-            f"{quote(cleaned, safe=':')}/full/{size}/0/default.jpg"
+            f"{quote(cleaned, safe=':')}/full/{size_selector}/0/default.jpg"
         )
         visited: set[str] = set()
         for _hop in range(MAX_PAGE_IMAGE_REDIRECTS + 1):
