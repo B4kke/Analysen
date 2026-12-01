@@ -490,3 +490,7 @@ Live NB returnerer `https://api.nb.no/catalog/v1/iiif/<32-hex item-id>/canvas/<e
 
 ### NB IIIF Image API-versjon
 Live bildenedlasting ved `/full/max/0/default.jpg` gav HTTP 400 (2026-12-01), etter at eksakt canvas-korrelasjon var verifisert. NBs IIIF 2.x-eksempler benytter `/full/full/0/default.jpg`. Vi bruker full oppløsning for å bevare IIIF `xywh`-koordinater, med eksisterende 32 MiB nettverksgrense, 45 MP bildepikselgrense og ingen autonedskalering. Dersom originalen overskrider grensene, markeres bilde/crop utilgjengelig fremfor å rekonstruere koordinater.
+
+
+### NB manifest for bevisbar koordinattransformasjon
+Full oppløsning via IIIF 2.x gav `image_too_large` i live-testen 2026-12-01 med 32 MiB-grense. Vi bruker ikke blind nedskalering. Nytt rent geometri-API `manifest_canvas_geometry` krever en *unik eksakt* katalog-ID + side-URN i IIIF Presentation manifest, med gyldige bredde-/høydemål. `project_anchors` bruker heltallsaritmetikk for konservativ, utad avrunding ved nedskalering. Manifest-shape testes nå i en begrenset live-kontrakt; nedskalert bildeflyt er **ikke koblet til produksjon** før canvas-dimensjonene er verifisert mot live-data.

@@ -16,6 +16,7 @@ from apps.api.app.services.nb_article_extract import (
     extract_permitted_article,
     page_image_size,
 )
+from apps.api.app.services.nb_iiif_geometry import manifest_canvas_geometry
 from apps.api.app.services.nb_article_locator import (
     match_page_anchors,
     parse_canvas_reference,
@@ -72,6 +73,7 @@ async def run() -> dict[str, Any]:
                 "correlation": {"status": "not_run"},
                 "image": {"status": "not_run"},
                 "crop": {"status": "not_run"},
+                "manifest": {"status": "not_run"},
             }
             report["issues"].append(item)
             await asyncio.sleep(1)
@@ -136,7 +138,27 @@ async def run() -> dict[str, Any]:
             }
             if not (decision.allow_page_fetch and decision.allow_report_embed):
                 item["image"] = {"status": "skipped_rights"}
+                item["manifest"] = {"status": "skipped_rights"}
                 continue
+            if correlated:
+                try:
+                    async with asyncio.timeout(25):
+                        raw_manifest = await client._get_json(
+                            f"{client.catalog_base_url}/iiif/{candidate.item_id}/manifest",
+                            params={},
+                        )
+                    geometry = manifest_canvas_geometry(
+                        raw_manifest.payload,
+                        item_id=candidate.item_id,
+                        page_urn=correlated[0][0].page_urn,
+                    )
+                    item["manifest"] = (
+                        {"status": "passed", "width": geometry.width, "height": geometry.height}
+                        if geometry else {"status": "geometry_unverified",
+                                          "keys": sorted(raw_manifest.payload)[:8]}
+                    )
+                except Exception as exc:
+                    item["manifest"] = failure(exc)
             if not correlated or image_attempted:
                 item["image"] = {"status": "skipped_no_anchor_or_budget"}
                 continue

@@ -84,3 +84,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — Live NB-diagnostikk avdekket ny IIIF canvas-URL `/catalog/v1/iiif/<32hex>/canvas/<URN:NBN:pageid>`. Implementerte eksakt parvis sammenkobling, negative sikkerhetstester mot falske koblinger og bevart eldre format som eksplisitt fallback. Live-akseptanse gjenstår.
 
 - 2026-12-01 — Live NB IIIF item+URN korrelasjon bestod begge offentlige historiske testutgaver. Resolver returnerte HTTP 400 for /full/max; byttet til dokumentert IIIF 2.x /full/full og la til URL-regresjonstest. Avventer live verifikasjon av bildet og eventuelle OCR-budsjettgrenser.
+
+- 2026-12-01 — NB full-resolution IIIF fungerer syntaktisk, men bildet bryter 32 MiB-grensen i live-kontrakten. La inn manifest-shape-probe og eksakt heltallsbasert canvas→bilde-reprojeksjon i ren, testbar kode. Ingen ukontrollert størrelse-økning eller gjetning på transform.

@@ -430,3 +430,10 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Prioritet:** P0
 **Leveranse:** Image API 2.x-kompatibel bildeadresse, test av nøyaktig URL og bevaring av originale kildepiksler under grenseverdier.
 **Acceptance:** Live, rettighetsgodkjent bildekall uten HTTP 400; byte/piksel/timeoutgrenser, full CI, native OCR test og korrekt ikke-verifisert status ved for store bilder.
+
+
+### AQ-053 — IIIF manifest-verifisert nedskalert side
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** Parse eksakt canvas-ID og canvas-mål fra IIIF manifest, projiser `xywh` med rasjonell aritmetikk, kontrollert live-probe av metadata. Resized bildekall, kildebelegg og faktisk OCR gjenstår.
+**Acceptance:** Live dokumentert dimensjonskobling, nedskalert bilde under byte-/pixelgrense, originale kildemål og transform publisert som dokumentprovenance, reell OCR uten å forveksle bildederivat med original.
