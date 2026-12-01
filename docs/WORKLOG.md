@@ -104,3 +104,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — Rettet vesentlig funn: original raster overstiger 45 MP selv når komprimerte byte passer under 32 MiB; derfor traff ikke opprinnelig fallback. Integrerte byte-/pixel-budget fallback: native ROI først, skalering deretter, aldri uten manifest og rettighetskontroll. Live-verifikasjon kreves.
 
 - 2026-12-01 — Negative/positive tests for native IIIF region provenance: preserve original source xywh, exact raster-local xywh, original canvas, ROI origin; denial blocks network.
+
+- 2026-12-01 — Styrket NB-evidens: eksplisitt `source_crop` i originale canvas-piksler for native ROI, kontrollert kildegeometri og regresjon for ugyldige offset-/crop-data. Originalankere beholdes urørt; skalert raster får ikke falsk eksakt originalutsnitt.

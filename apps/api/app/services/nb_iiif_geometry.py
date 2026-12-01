@@ -152,3 +152,46 @@ def translate_native_region_anchors(
         if value not in found:
             found.append(value)
     return found
+
+
+def native_crop_on_canvas(
+    *,
+    canvas: CanvasGeometry,
+    origin_x: int,
+    origin_y: int,
+    raster_width: int,
+    raster_height: int,
+    crop_x: int,
+    crop_y: int,
+    crop_width: int,
+    crop_height: int,
+) -> dict[str, int] | None:
+    """Locate a native-pixel crop on its authoritative source canvas.
+
+    A scaled full-page derivative does NOT use this helper: its inverse
+    projection would be an approximate interval and needs a different label.
+    Refuse inconsistent geometry rather than creating a false source locator.
+    """
+    if any(
+        isinstance(v, bool) or not isinstance(v, int)
+        for v in (
+            origin_x, origin_y, raster_width, raster_height,
+            crop_x, crop_y, crop_width, crop_height,
+        )
+    ):
+        return None
+    if (
+        min(origin_x, origin_y, crop_x, crop_y) < 0
+        or min(raster_width, raster_height, crop_width, crop_height) <= 0
+        or origin_x + raster_width > canvas.width
+        or origin_y + raster_height > canvas.height
+        or crop_x + crop_width > raster_width
+        or crop_y + crop_height > raster_height
+    ):
+        return None
+    return {
+        "x": origin_x + crop_x,
+        "y": origin_y + crop_y,
+        "w": crop_width,
+        "h": crop_height,
+    }

@@ -62,6 +62,7 @@ from apps.api.app.services.nb_iiif_geometry import (
     CanvasGeometry,
     NativeRegionPage,
     ScaledPage,
+    native_crop_on_canvas,
     project_anchors,
     translate_native_region_anchors,
 )
@@ -1281,6 +1282,26 @@ async def _persist_crop_document(
     region = extraction.region
     crop_text = extraction.crop_text or ""
     excerpt = crop_text[:2000] or None
+    source_crop: dict[str, int] | None = None
+    if (
+        region.native_source_x is not None
+        and region.native_source_y is not None
+        and region.canvas_width is not None
+        and region.canvas_height is not None
+    ):
+        source_crop = native_crop_on_canvas(
+            canvas=CanvasGeometry(region.canvas_width, region.canvas_height),
+            origin_x=region.native_source_x,
+            origin_y=region.native_source_y,
+            raster_width=region.page_width,
+            raster_height=region.page_height,
+            crop_x=region.x,
+            crop_y=region.y,
+            crop_width=region.w,
+            crop_height=region.h,
+        )
+        if source_crop is None:
+            raise ValueError("native region crop exceeds source canvas")
     locator = {
         "provider": PROVIDER,
         "item_id": item_id,
@@ -1305,6 +1326,7 @@ async def _persist_crop_document(
             if region.canvas_width is not None else None
         ),
         "page_raster_is_derivative": region.canvas_width is not None,
+        "source_crop": source_crop,
         "page_image_type": (
             "native_iiif_region" if region.native_source_x is not None
             else "scaled_full_page" if region.canvas_width is not None
@@ -1324,6 +1346,7 @@ async def _persist_crop_document(
     }
     structured_value = {
         "crop": locator["crop"],
+        "source_crop": source_crop,
         "page": locator["page"],
         "hashes": {
             "page_sha256": region.page_sha256,

@@ -2,6 +2,7 @@ from apps.api.app.services.nb_iiif_geometry import (
     CanvasGeometry,
     local_native_region,
     manifest_canvas_geometry,
+    native_crop_on_canvas,
     project_anchors,
     translate_native_region_anchors,
 )
@@ -79,3 +80,38 @@ def test_native_region_rejects_unknown_canvas_and_invalid_anchor():
     assert translate_native_region_anchors(
         ["xywh=10,10,20,20"], x0=500, y0=600, width=600, height=600,
     ) == []
+
+
+def test_native_crop_provenance_is_absolute_and_unambiguous():
+    result = native_crop_on_canvas(
+        canvas=CanvasGeometry(5841, 8337),
+        origin_x=460,
+        origin_y=2015,
+        raster_width=1600,
+        raster_height=1600,
+        crop_x=740,
+        crop_y=785,
+        crop_width=140,
+        crop_height=35,
+    )
+    assert result == {"x": 1200, "y": 2800, "w": 140, "h": 35}
+
+
+def test_native_crop_provenance_rejects_out_of_canvas_and_bogus_offsets():
+    inputs = {
+        "canvas": CanvasGeometry(1000, 1000),
+        "origin_x": 750,
+        "origin_y": 50,
+        "raster_width": 300,
+        "raster_height": 300,
+        "crop_x": 10,
+        "crop_y": 10,
+        "crop_width": 70,
+        "crop_height": 40,
+    }
+    assert native_crop_on_canvas(**inputs) is None
+    inputs["origin_x"] = 100
+    inputs["crop_x"] = 250
+    assert native_crop_on_canvas(**inputs) is None
+    inputs["crop_x"] = True
+    assert native_crop_on_canvas(**inputs) is None

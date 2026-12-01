@@ -511,3 +511,7 @@ IIIF Image API 2.x støtter `/{x},{y},{w},{h}/full/0/default.jpg`. En ny bounded
 
 
 **Live feilårsak:** en komprimert helside kan være under 32 MiB, men likevel overskride 45 MP ved dekoding. Både `NBClientError.image_too_large` (bytegrense) og `NBExtractError.image_too_large` (pikselgrense) utløser nå rettighets- og manifestbundet ROI-fallback. Sjekken skjer før OCR; korrupte/ukjente medier autoriserer ikke nye bilde-URL-er. Source-origin og originale xywh beholdes separat fra rasterxywh.
+
+
+### Eksakt kildeutsnitt på original canvas
+`nb_article_crop`-belegget lagrer nå både `crop` (posisjon i hentet ROI-raster) og `source_crop` (absolutt posisjon på originalens canvas), beregnet kun for dokumentert **native, u-skalert** ROI. Ugyldig/geometrisk inkonsistent relasjon blokkerer lagring. For skalert helside settes `source_crop=null`, siden invers mapping ikke er en eksakt pikselidentitet. Originale IIIF-ankre og rasterankre er alltid separate.
