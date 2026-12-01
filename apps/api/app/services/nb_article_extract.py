@@ -452,6 +452,8 @@ class NBArticleRegion(BaseModel):
     page_sha256: str | None = Field(default=None, max_length=64)
     crop_sha256: str | None = Field(default=None, max_length=64)
     crop_storage_key: str | None = Field(default=None, max_length=500)
+    canvas_width: int | None = Field(default=None, ge=1)
+    canvas_height: int | None = Field(default=None, ge=1)
     target_validated: bool = False
 
 

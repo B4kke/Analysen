@@ -57,6 +57,11 @@ from apps.api.app.services.nb_article_extract import (
     extract_permitted_article,
 )
 from apps.api.app.services.nb_article_locator import match_page_anchors, parse_original_url
+from apps.api.app.services.nb_iiif_geometry import (
+    CanvasGeometry,
+    ScaledPage,
+    project_anchors,
+)
 from apps.api.app.services.raw_store import store_raw_bytes, store_raw_snapshot
 
 LEAD_TYPE = "nb_newspaper_search"
@@ -182,6 +187,29 @@ class NBPageFetchDenied(Exception):
     def __init__(self, message: str, *, access_class: str = "UNKNOWN") -> None:
         super().__init__(message)
         self.access_class = access_class
+
+
+async def fetch_permitted_scaled_image(
+    client: NBMediaClient,
+    verdict: NBAccessVerdict,
+    item_id: str,
+    page_urn: str | None,
+) -> ScaledPage:
+    """Second, independent policy gate before any scaled network request."""
+    if (
+        not verdict.allow_page_fetch
+        or page_urn is None
+        or not str(page_urn).strip()
+        or not item_id.strip()
+    ):
+        raise NBPageFetchDenied("scaled image access denied")
+    fn = getattr(client, "fetch_scaled_page_image", None)
+    if not callable(fn):
+        raise NBPageFetchDenied("scaled image adapter unavailable")
+    page: ScaledPage = await fn(item_id, page_urn)
+    if not isinstance(page, ScaledPage) or not page.raw_bytes:
+        raise NBPageFetchDenied("scaled image response malformed")
+    return page
 
 
 async def fetch_permitted_page_image(
@@ -621,6 +649,7 @@ async def execute_nb_media_lead(
             # derived Document/Evidence with parent geometry (best-effort: a
             # skipped crop never blocks the mention itself).
             image_document_id: UUID | None = None
+            canvas_size: tuple[int, int] | None = None
             crop_text: str | None = None
             crop_evidence_id: UUID | None = None
             image_allowed = verdict.allow_page_fetch and page_urn is not None
@@ -634,11 +663,27 @@ async def execute_nb_media_lead(
                 except NBPageFetchDenied:
                     page_fetch_blocked += 1
                     image_bytes = b""
-                except Exception:
-                    # Image retrieval is optional: preserve the catalog/page
-                    # locator and lawful context rather than aborting the pass.
-                    crop_skipped += 1
+                except Exception as exc:
                     image_bytes = b""
+                    # An oversized native raster may be replaced only by a
+                    # manifest-verified derivative; unknown failures do not
+                    # authorize a second network request.
+                    if (
+                        getattr(exc, "code", None) == "image_too_large"
+                        and isinstance(item_id, str)
+                    ):
+                        try:
+                            derivative = await fetch_permitted_scaled_image(
+                                resolved_client, verdict, item_id, str(page_urn)
+                            )
+                            image_bytes = derivative.raw_bytes
+                            canvas_size = (
+                                derivative.canvas.width, derivative.canvas.height
+                            )
+                        except Exception:
+                            image_bytes = b""
+                    if not image_bytes:
+                        crop_skipped += 1
                 if isinstance(image_bytes, (bytes, bytearray)) and bytes(image_bytes):
                     # PUBLIC_VIEW_ONLY may be fetched for an in-memory, rights-gated
                     # derived crop but the full page is not retained unless the
@@ -661,6 +706,7 @@ async def execute_nb_media_lead(
                             query=query,
                             anchors=page_anchors,
                             page_bytes=bytes(image_bytes),
+                            canvas_size=canvas_size,
                             verdict=verdict,
                             upstream_license=upstream_license,
                             page_ocr_fn=page_ocr_fn,
@@ -1055,6 +1101,7 @@ async def _extract_and_persist_crop(
     anchors: list[str],
     page_bytes: bytes,
     verdict: NBAccessVerdict,
+    canvas_size: tuple[int, int] | None = None,
     upstream_license: str | None,
     page_ocr_fn: PageOcrFn | None = None,
     crop_ocr_fn: PageOcrFn | None = None,
@@ -1070,12 +1117,28 @@ async def _extract_and_persist_crop(
     """
     if page_urn is None or not verdict.allow_derived_crop or not anchors:
         return None, None, None
+    projected_anchors = list(anchors)
+    if canvas_size is not None:
+        from apps.api.app.services.nb_article_extract import page_image_size
+
+        try:
+            width, height = await asyncio.to_thread(page_image_size, page_bytes)
+            projected_anchors = project_anchors(
+                list(anchors),
+                canvas=CanvasGeometry(*canvas_size),
+                image_width=width,
+                image_height=height,
+            )
+        except Exception:
+            return None, None, None
+        if not projected_anchors:
+            return None, None, None
     try:
         extraction = await asyncio.to_thread(
             extract_permitted_article,
             page_bytes,
             page_urn=page_urn,
-            anchor_xywh=list(anchors),
+            anchor_xywh=projected_anchors,
             target_expression=query,
             page_ocr_fn=page_ocr_fn,
             crop_ocr_fn=crop_ocr_fn,
@@ -1086,6 +1149,9 @@ async def _extract_and_persist_crop(
         return None, None, None
     if not extraction.target_validated or not extraction.crop_text:
         return None, None, None
+    if canvas_size is not None:
+        extraction.region.canvas_width = canvas_size[0]
+        extraction.region.canvas_height = canvas_size[1]
     try:
         _crop_digest, crop_key = store_raw_bytes(extraction.crop_bytes)
     except Exception:
@@ -1162,6 +1228,13 @@ async def _persist_crop_document(
         "license_code": verdict.license_code or upstream_license,
         "source_url": source_url,
         "ocr_lang": "nor",
+        "source_canvas": (
+            {"width": region.canvas_width, "height": region.canvas_height}
+            if region.canvas_width is not None else None
+        ),
+        "page_raster_is_derivative": region.canvas_width is not None,
+        "raster_anchor": region.anchor_xywh,
+        "raster_sha256": region.page_sha256,
         "region_algorithm": "local_anchor_v2",
         "validation_method": "contiguous_spatial_tokens",
         "text_completeness": "PARTIAL_CONTEXT",

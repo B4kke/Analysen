@@ -88,3 +88,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — NB full-resolution IIIF fungerer syntaktisk, men bildet bryter 32 MiB-grensen i live-kontrakten. La inn manifest-shape-probe og eksakt heltallsbasert canvas→bilde-reprojeksjon i ren, testbar kode. Ingen ukontrollert størrelse-økning eller gjetning på transform.
 
 - 2026-12-01 — Live NB manifest bekreftet originaldimensjoner (5841×8337 og 4935×7110) knyttet til eksakt katalog-ID og side-URN. Rettet CI lint for geometry-smoke og robuste manifest-collection-typer. Dette bekrefter IKKE at nedskalert bilde/crop fungerer ennå.
+
+- 2026-12-01 — AQ-054: implementert skalert IIIF-fallback ved image_too_large, streng manifest-binding/aspect-ratio, kildetro koordinat-reprojeksjon, separat rettighetsgate og eksplisitt avledet raster-provenance. Full integrert CI og live bilde-OCR ikke verifisert ennå.

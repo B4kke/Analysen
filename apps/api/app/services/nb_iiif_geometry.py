@@ -19,6 +19,15 @@ class CanvasGeometry:
     height: int
 
 
+@dataclass(frozen=True)
+class ScaledPage:
+    """Fetched page raster is a DERIVATIVE, not the native full-size page."""
+    raw_bytes: bytes
+    canvas: CanvasGeometry
+    raster_width: int
+    raster_height: int
+
+
 def manifest_canvas_geometry(
     manifest: dict[str, Any], *, item_id: str, page_urn: str,
 ) -> CanvasGeometry | None:

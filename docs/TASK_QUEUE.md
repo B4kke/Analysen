@@ -437,3 +437,10 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Prioritet:** P0
 **Leveranse:** Parse eksakt canvas-ID og canvas-mål fra IIIF manifest, projiser `xywh` med rasjonell aritmetikk, kontrollert live-probe av metadata. Resized bildekall, kildebelegg og faktisk OCR gjenstår.
 **Acceptance:** Live dokumentert dimensjonskobling, nedskalert bilde under byte-/pixelgrense, originale kildemål og transform publisert som dokumentprovenance, reell OCR uten å forveksle bildederivat med original.
+
+
+### AQ-054 — Produsert skalert avisutsnitt
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** Selektiv skalering kun etter typed image-too-large, eksakt manifest-binding, validerte bitmap-dimensjoner, rasjonell ankermapping, rettighetskontroll før nye kall, image-derivative provenance.
+**Acceptance:** Live godkjent scaled fetch, korrekt transform, OCR crop og report-citation; negative tester for falsk canvas og lisens; komplett CI.

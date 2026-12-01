@@ -494,3 +494,7 @@ Live bildenedlasting ved `/full/max/0/default.jpg` gav HTTP 400 (2026-12-01), et
 
 ### NB manifest for bevisbar koordinattransformasjon
 Full oppløsning via IIIF 2.x gav `image_too_large` i live-testen 2026-12-01 med 32 MiB-grense. Vi bruker ikke blind nedskalering. Nytt rent geometri-API `manifest_canvas_geometry` krever en *unik eksakt* katalog-ID + side-URN i IIIF Presentation manifest, med gyldige bredde-/høydemål. `project_anchors` bruker heltallsaritmetikk for konservativ, utad avrunding ved nedskalering. Manifest-shape testes nå i en begrenset live-kontrakt; nedskalert bildeflyt er **ikke koblet til produksjon** før canvas-dimensjonene er verifisert mot live-data.
+
+
+### Manifest-bundet skalert IIIF-raster (AQ-053)
+Native full-size raster begrenses av 32 MiB. Kun når originalen avvises med `image_too_large` kan den kanoniske NB-adapteren etter ny rettighetskontroll hente **eksakt verifisert** canvas-geometri fra begrenset IIIF manifest (maks 4 MiB) og forsøke `/full/1800,/0/default.jpg` (IIIF 2.x). Den nedlastede rasteren må være nøyaktig 1800 px bred, ha korrekt aspect ratio og være under 32 MiB/45 MP. Originale `xywh` transformeres til raster med heltallsmatematikk. Sammenkoblet belegg registrerer både original canvas og skalert raster; `page_sha256` er hash av *nedlastet skalert raster*, ikke hash av stor urørt originalsiden. Rettighetsbegrenset innhold persisteres ikke. Live OCR verifikasjon er fremdeles et eget akseptansekrav.

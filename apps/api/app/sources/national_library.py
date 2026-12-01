@@ -11,6 +11,7 @@ item-level rights gate (``nb_access_policy``) before it may be invoked.
 """
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
@@ -31,6 +32,10 @@ from apps.api.app.services.nb_article_locator import (
     parse_dh_concordance,
     parse_iiif_anchors,
     parse_original_url,
+)
+from apps.api.app.services.nb_iiif_geometry import (
+    ScaledPage,
+    manifest_canvas_geometry,
 )
 
 DEFAULT_CATALOG_BASE_URL = "https://api.nb.no/catalog/v1"
@@ -58,6 +63,8 @@ MAX_CONC_LIMIT = 50
 # Bounded page/image retrieval (docs/SEARCH_CRAWLING.md: stream and size caps
 # are checked while reading; redirect hops are bounded and re-validated).
 MAX_PAGE_IMAGE_BYTES = 32 * 1024 * 1024
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+SCALED_PAGE_WIDTH = 1800
 MAX_PAGE_IMAGE_REDIRECTS = 3
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 
@@ -404,6 +411,40 @@ class NationalLibraryClient:
         raw = await self._get_json(f"{self.catalog_base_url}/items/{cleaned}", params={})
         return NBItemRecord(item_id=cleaned, payload=raw.payload, status_code=raw.status_code)
 
+    async def get_iiif_manifest(self, item_id: str) -> dict[str, Any]:
+        """Strict, size-bounded IIIF Presentation manifest for one public item."""
+        if not re.fullmatch(r"[a-fA-F0-9]{32}", item_id or ""):
+            raise NBClientError("invalid_item_id", "manifest requires a catalog item hash")
+        url = f"{self.catalog_base_url}/iiif/{item_id}/manifest"
+        try:
+            async with self._http().stream(
+                "GET", url, follow_redirects=False
+            ) as response:
+                if response.status_code != 200:
+                    raise NBClientError(
+                        "manifest_http_error", "IIIF manifest request failed",
+                        status_code=response.status_code,
+                    )
+                length = response.headers.get("content-length", "")
+                if length.isdigit() and int(length) > MAX_MANIFEST_BYTES:
+                    raise NBClientError("manifest_too_large", "IIIF manifest exceeds limit")
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > MAX_MANIFEST_BYTES:
+                        raise NBClientError("manifest_too_large", "IIIF manifest exceeds limit")
+                    chunks.append(chunk)
+        except httpx.HTTPError as exc:
+            raise NBClientError("manifest_transport", type(exc).__name__) from exc
+        try:
+            result = json.loads(b"".join(chunks))
+        except (ValueError, UnicodeError) as exc:
+            raise NBClientError("invalid_manifest", "IIIF manifest is not JSON") from exc
+        if not isinstance(result, dict):
+            raise NBClientError("invalid_manifest", "IIIF manifest must be an object")
+        return result
+
     async def content_fragments(
         self,
         item_id: str,
@@ -608,7 +649,42 @@ class NBMediaClientAdapter:
             for row in rows
         ]
 
-    async def fetch_page_image(self, page_urn: str) -> bytes:
+    async def fetch_scaled_page_image(self, item_id: str, page_urn: str) -> ScaledPage:
+        """Obtain a bounded downscaled derivative only with exact canvas geometry.
+
+        Caller has already passed item-level rights. No raw text/image output
+        is persisted here. Refuse ambiguous/missing manifest information.
+        """
+        from apps.api.app.services.nb_article_extract import (
+            NBExtractError,
+            page_image_size,
+        )
+
+        manifest = await self._wrapped().get_iiif_manifest(item_id)
+        canvas = manifest_canvas_geometry(
+            manifest, item_id=item_id, page_urn=page_urn
+        )
+        if canvas is None:
+            raise NBClientError(
+                "canvas_geometry_unavailable", "No unique exact canvas in manifest"
+            )
+        target_width = min(SCALED_PAGE_WIDTH, canvas.width)
+        raw = await self.fetch_page_image(page_urn, requested_width=target_width)
+        try:
+            width, height = page_image_size(raw)
+        except NBExtractError as exc:
+            raise NBClientError("invalid_scaled_image", exc.code) from exc
+        if width > canvas.width or height > canvas.height:
+            raise NBClientError("invalid_scaled_image", "Unexpected raster upscale")
+        if abs(height * canvas.width - width * canvas.height) > canvas.width * 2:
+            raise NBClientError("invalid_scaled_image", "Canvas aspect ratio mismatch")
+        if width != target_width:
+            raise NBClientError("invalid_scaled_image", "Unexpected resized raster width")
+        return ScaledPage(raw, canvas, width, height)
+
+    async def fetch_page_image(
+        self, page_urn: str, *, requested_width: int | None = None,
+    ) -> bytes:
         """Fetch original page image bytes from the IIIF resolver (bounded).
 
         The resolver URL is derived from the configurable image base; no
@@ -621,9 +697,12 @@ class NBMediaClientAdapter:
         cleaned = (page_urn or "").strip().rstrip("/")
         if not cleaned:
             raise NBClientError("invalid_page_urn", "page image fetch requires a page urn")
+        if requested_width is not None and not 256 <= requested_width <= 2048:
+            raise NBClientError("invalid_size", "Scaled IIIF width exceeds bounds")
+        size = "full" if requested_width is None else f"{requested_width},"
         current = (
             f"{self._wrapped().iiif_image_base_url}/"
-            f"{quote(cleaned, safe=':')}/{IIIF_IMAGE_URL_SUFFIX}"
+            f"{quote(cleaned, safe=':')}/full/{size}/0/default.jpg"
         )
         visited: set[str] = set()
         for _hop in range(MAX_PAGE_IMAGE_REDIRECTS + 1):
