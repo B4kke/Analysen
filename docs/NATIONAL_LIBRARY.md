@@ -498,3 +498,5 @@ Full oppløsning via IIIF 2.x gav `image_too_large` i live-testen 2026-12-01 med
 
 ### Manifest-bundet skalert IIIF-raster (AQ-053)
 Native full-size raster begrenses av 32 MiB. Kun når originalen avvises med `image_too_large` kan den kanoniske NB-adapteren etter ny rettighetskontroll hente **eksakt verifisert** canvas-geometri fra begrenset IIIF manifest (maks 4 MiB) og forsøke `/full/1800,/0/default.jpg` (IIIF 2.x). Den nedlastede rasteren må være nøyaktig 1800 px bred, ha korrekt aspect ratio og være under 32 MiB/45 MP. Originale `xywh` transformeres til raster med heltallsmatematikk. Sammenkoblet belegg registrerer både original canvas og skalert raster; `page_sha256` er hash av *nedlastet skalert raster*, ikke hash av stor urørt originalsiden. Rettighetsbegrenset innhold persisteres ikke. Live OCR verifikasjon er fremdeles et eget akseptansekrav.
+
+Live-test `scripts/nb_live_document_smoke.py` skiller nå native bilde, skalert derivat, validerte kildepunkter og faktisk crop OCR. Kan returnere `unvalidated` for korrekt transformert men ikke OCR-verifisert tekst; status er ikke ekvivalent med dokumentert artikkel.

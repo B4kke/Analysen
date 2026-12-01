@@ -4,7 +4,6 @@ from apps.api.app.services.nb_iiif_geometry import (
     project_anchors,
 )
 
-
 ITEM = "937826f97d8d9b80491d69c40f9753a2"
 URN = "URN:NBN:no-nb_digavis_oplandenesavis_null_null_18810404_10_40_1-1_001_null"
 CANVAS = f"https://api.nb.no/catalog/v1/iiif/{ITEM}/canvas/{URN}"

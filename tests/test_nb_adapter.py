@@ -827,3 +827,71 @@ class TestModernNBCanvasCorrelation:
             page_urn=self.PAGE,
             page_number=None,
         ) == []
+
+
+@pytest.mark.asyncio
+async def test_scaled_iiif_raster_requires_exact_manifest_and_known_dimensions(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from apps.api.app.sources import national_library
+
+    item = "937826f97d8d9b80491d69c40f9753a2"
+    page = "URN:NBN:no-nb_digavis_oplandenesavis_null_null_18810404_10_40_1-1_001_null"
+    canvas = f"https://api.nb.no/catalog/v1/iiif/{item}/canvas/{page}"
+    manifest = {"sequences": [{"canvases": [
+        {"@id": canvas, "width": 4000, "height": 6000},
+    ]}]}
+    raster = io.BytesIO()
+    Image.new("RGB", (1800, 2700), color="white").save(raster, format="PNG")
+    calls = []
+
+    async def allow_public_url(_url: str) -> None:
+        return None
+
+    monkeypatch.setattr(national_library, "validate_public_http_url", allow_public_url)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.path.endswith(f"/iiif/{item}/manifest"):
+            return httpx.Response(200, json=manifest)
+        if request.url.path.endswith(f"/{page}/full/1800,/0/default.jpg"):
+            return httpx.Response(
+                200, headers={"content-type": "image/png"}, content=raster.getvalue()
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        adapter = NBMediaClientAdapter(
+            NationalLibraryClient(client=http, iiif_image_base_url="https://resolver.test")
+        )
+        result = await adapter.fetch_scaled_page_image(item, page)
+    assert result.canvas.width == 4000
+    assert result.canvas.height == 6000
+    assert result.raster_width == 1800
+    assert result.raster_height == 2700
+    assert len(calls) == 2
+    assert calls[1].endswith("/full/1800,/0/default.jpg")
+
+
+@pytest.mark.asyncio
+async def test_scaled_iiif_rejects_missing_manifest_canvas_before_image(monkeypatch):
+    from apps.api.app.sources import national_library
+
+    item = "937826f97d8d9b80491d69c40f9753a2"
+    called = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        called.append(str(request.url))
+        return httpx.Response(200, json={"sequences": [{"canvases": []}]})
+
+    monkeypatch.setattr(
+        national_library, "validate_public_http_url", lambda _url: None
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        adapter = NBMediaClientAdapter(NationalLibraryClient(client=http))
+        with pytest.raises(NBClientError) as exc:
+            await adapter.fetch_scaled_page_image(item, "URN:NBN:missing")
+    assert exc.value.code == "canvas_geometry_unavailable"
+    assert len(called) == 1

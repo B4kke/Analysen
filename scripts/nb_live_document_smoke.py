@@ -23,7 +23,10 @@ from apps.api.app.services.nb_article_locator import (
     parse_iiif_anchors,
     parse_nb_iiif_canvas_identity,
 )
-from apps.api.app.services.nb_iiif_geometry import manifest_canvas_geometry
+from apps.api.app.services.nb_iiif_geometry import (
+    manifest_canvas_geometry,
+    project_anchors,
+)
 from apps.api.app.sources.national_library import (
     NationalLibraryClient,
     NBClientError,
@@ -182,21 +185,44 @@ async def run() -> dict[str, Any]:
                     continue
                 page, matches = correlated[0]
                 image_attempted = True
-                async with asyncio.timeout(35):
-                    original = await adapter.fetch_page_image(page.page_urn)
+                try:
+                    async with asyncio.timeout(35):
+                        original = await adapter.fetch_page_image(page.page_urn)
+                    raster_anchors = matches
+                    scaled = False
+                except NBClientError as exc:
+                    if exc.code != "image_too_large":
+                        raise
+                    async with asyncio.timeout(50):
+                        derivative = await adapter.fetch_scaled_page_image(
+                            candidate.item_id, page.page_urn
+                        )
+                    original = derivative.raw_bytes
+                    raster_anchors = project_anchors(
+                        matches, canvas=derivative.canvas,
+                        image_width=derivative.raster_width,
+                        image_height=derivative.raster_height,
+                    )
+                    if not raster_anchors:
+                        item["image"] = {"status": "failed", "code": "anchor_transform_failed"}
+                        continue
+                    scaled = True
                 width, height = page_image_size(original)
                 item["image"] = {
                     "status": "passed",
                     "width": width,
                     "height": height,
                     "bytes": len(original),
+                    "scaled_derivative": scaled,
+                    "original_anchors": len(matches),
+                    "transformed_anchors": len(raster_anchors),
                 }
                 try:
                     result = await asyncio.to_thread(
                         extract_permitted_article,
                         original,
                         page_urn=page.page_urn,
-                        anchor_xywh=matches,
+                        anchor_xywh=raster_anchors,
                         target_expression=QUERY,
                     )
                     item["crop"] = {
