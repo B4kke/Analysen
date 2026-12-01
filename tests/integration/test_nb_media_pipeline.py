@@ -526,6 +526,9 @@ async def test_adapter_fetch_page_image_contract(monkeypatch) -> None:
         return NBMediaClientAdapter(client), client
 
     async def image_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith(
+            f"/{PERMITTED_PAGE_URN}/full/full/0/default.jpg"
+        ), "NB IIIF 2.x image size URL must not regress to unsupported /max/"
         return httpx.Response(
             200, headers={"content-type": "image/jpeg"}, content=b"\xff\xd8\xff\xe0jpeg"
         )

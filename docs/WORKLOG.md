@@ -82,3 +82,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — AQ-050: la til deterministisk OCR-basert linje-/kolonnelokal utvidelse med strenge gap og områdegrenser, samt regresjoner på tospaltet syntetisk side. Ny CI under verifisering.
 
 - 2026-12-01 — Live NB-diagnostikk avdekket ny IIIF canvas-URL `/catalog/v1/iiif/<32hex>/canvas/<URN:NBN:pageid>`. Implementerte eksakt parvis sammenkobling, negative sikkerhetstester mot falske koblinger og bevart eldre format som eksplisitt fallback. Live-akseptanse gjenstår.
+
+- 2026-12-01 — Live NB IIIF item+URN korrelasjon bestod begge offentlige historiske testutgaver. Resolver returnerte HTTP 400 for /full/max; byttet til dokumentert IIIF 2.x /full/full og la til URL-regresjonstest. Avventer live verifikasjon av bildet og eventuelle OCR-budsjettgrenser.

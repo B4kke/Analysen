@@ -39,7 +39,10 @@ DEFAULT_DHLAB_BASE_URL = "https://api.nb.no/dhlab"
 # resolver template per NLN IIIF URL format). Base is injectable; the exact
 # live image service for an item is a probe concern, never a hardcoded URL.
 DEFAULT_IIIF_IMAGE_BASE_URL = "https://www.nb.no/services/image/resolver"
-IIIF_IMAGE_URL_SUFFIX = "full/max/0/default.jpg"
+# NB resolver currently implements the IIIF 2.x 'full' size token.
+# The 3.0-only 'max' token returned HTTP 400 in the 2026-12-01 live probe.
+# Full-resolution pixels retain exact canvas xywh without guessed scaling.
+IIIF_IMAGE_URL_SUFFIX = "full/full/0/default.jpg"
 
 DEFAULT_SEARCH_LIMIT = 25
 MAX_SEARCH_LIMIT = 100

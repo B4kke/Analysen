@@ -423,3 +423,10 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Prioritet:** P0
 **Leveranse:** Eksakt kobling av katalogens item hash og pageid fra contentfragments til moderne IIIF canvas. Ingen heuristikk basert på sidetall eller avisnavn.
 **Acceptance:** Syntetiske negative tester og NB live fragment/anker korrelasjon. Rettskontroll før enhver bildehenvendelse opprettholdes.
+
+
+### AQ-052 — NB IIIF bilde-URL på original oppløsning
+**Status:** IN_PROGRESS
+**Prioritet:** P0
+**Leveranse:** Image API 2.x-kompatibel bildeadresse, test av nøyaktig URL og bevaring av originale kildepiksler under grenseverdier.
+**Acceptance:** Live, rettighetsgodkjent bildekall uten HTTP 400; byte/piksel/timeoutgrenser, full CI, native OCR test og korrekt ikke-verifisert status ved for store bilder.

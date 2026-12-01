@@ -486,3 +486,7 @@ OCR-ord grupperes i horisontale linjer etter baseline og splittes på store mell
 
 ### IIIF moderne canvas-URL (observasjon 2026-12-01)
 Live NB returnerer `https://api.nb.no/catalog/v1/iiif/<32-hex item-id>/canvas/<eksakt URN:NBN pageid>`. Dette er forskjellig fra eldre `/items/<id>/canvas/<heltall>`. Matcher derfor både *eksakt katalog-ID* og *eksakt full side-URN* fra contentfragments, uavhengig av sidetall. Feil kilde-ID, feil full URN, ukjent vertsnavn eller protokoll avvises. Testfunn fra Oplandenes Avis og Fædrelandet, 1881, er offentlige historiske avisreferanser.
+
+
+### NB IIIF Image API-versjon
+Live bildenedlasting ved `/full/max/0/default.jpg` gav HTTP 400 (2026-12-01), etter at eksakt canvas-korrelasjon var verifisert. NBs IIIF 2.x-eksempler benytter `/full/full/0/default.jpg`. Vi bruker full oppløsning for å bevare IIIF `xywh`-koordinater, med eksisterende 32 MiB nettverksgrense, 45 MP bildepikselgrense og ingen autonedskalering. Dersom originalen overskrider grensene, markeres bilde/crop utilgjengelig fremfor å rekonstruere koordinater.
