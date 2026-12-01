@@ -861,7 +861,9 @@ async def test_scaled_crop_reprojects_exact_iiif_anchor_and_preserves_source(mon
 @pytest.mark.asyncio
 async def test_scaled_fetch_rechecks_rights_before_network():
     from apps.api.app.services.executors.nb_media import (
-        NBAccessVerdict, NBPageFetchDenied, fetch_permitted_scaled_image,
+        NBAccessVerdict,
+        NBPageFetchDenied,
+        fetch_permitted_scaled_image,
     )
 
     class ForbiddenFetcher:
