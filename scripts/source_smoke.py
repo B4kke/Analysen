@@ -130,6 +130,20 @@ async def run(include_searxng: bool) -> list[dict[str, Any]]:
             result: dict[str, Any] = {"status": "passed", "metrics": metrics}
         except httpx.HTTPStatusError as exc:
             result = {"status": "failed", "http_status": exc.response.status_code}
+            if exc.response.status_code == 429:
+                result["error_type"] = "rate_limited"
+                retry_after = exc.response.headers.get("Retry-After")
+                if retry_after is not None:
+                    trimmed = retry_after.strip()
+                    if (
+                        trimmed
+                        and len(trimmed) <= 4
+                        and trimmed.isascii()
+                        and trimmed.isdecimal()
+                    ):
+                        value = int(trimmed)
+                        if 0 <= value <= 3600:
+                            result["retry_after_seconds"] = value
         except Exception as exc:
             result = {"status": "failed", "error_type": type(exc).__name__}
         results.append({
