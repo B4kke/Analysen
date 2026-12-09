@@ -509,6 +509,129 @@ async def test_nb_media_policy_blocks_restricted_item(nb_pipeline_client) -> Non
     assert all(row["text_availability"] != "FULL" for row in rows)
 
 
+class _FailingDhlabClient:
+    """Many permitted issues whose DH-lab calls always fail."""
+
+    def __init__(self, issue_count: int = 8) -> None:
+        self.dhlab_calls = 0
+        self.issues = [
+            NBIssueCandidate(
+                item_id=f"{PERMITTED_ITEM_ID}_{index}",
+                publication="Hadeland",
+                issued_at="2020-12-23",
+                issue_urn=f"URN:NBN:no-nb_digavis_hadeland_20201223_{index:04d}",
+                source_url=f"https://api.nb.no/catalog/v1/items/{PERMITTED_ITEM_ID}_{index}",
+                access={
+                    "accessAllowedFrom": "EVERYWHERE",
+                    "viewability": "ALL",
+                    "isPublicDomain": True,
+                },
+                rank=index,
+            )
+            for index in range(issue_count)
+        ]
+
+    async def catalog_search(self, query: str) -> NBCatalogResult:
+        return NBCatalogResult(raw_text=json.dumps({"total": len(self.issues)}), issues=self.issues)
+
+    async def content_fragments(self, item_id: str, query: str) -> list[Any]:
+        return [NBPageLocator(item_id=item_id, page_urn=f"{item_id}_PAGE", page_number=1)]
+
+    async def iiif_search(self, item_id: str, query: str) -> list[Any]:
+        return []
+
+    async def dhlab_conc(
+        self, urns: list[str], query: str, *, window: int = 10, limit: int = 5
+    ) -> list[Any]:
+        self.dhlab_calls += 1
+        raise RuntimeError("dhlab unavailable")
+
+    async def fetch_page_image(self, page_urn: str) -> bytes:
+        return b"fake-permitted-page-image-bytes"
+
+
+async def test_nb_media_stops_calling_failing_dhlab(nb_pipeline_client) -> None:
+    """A broken DH-lab is tried a bounded number of times, then reported skipped."""
+    http, created, factory = nb_pipeline_client
+    investigation_id = await _create_company(http, created, name="Breaker Probe AS")
+    lead_id = await _admit_lead(http, investigation_id, query="Breaker Probe AS")
+    lead = await _lead_from_row(factory, investigation_id, lead_id)
+
+    fake = _FailingDhlabClient()
+    async with factory() as session:
+        status = await execute_nb_media_lead(
+            session,
+            uuid.UUID(investigation_id),
+            uuid.UUID(lead_id),
+            lead,
+            client=fake,
+            access_decider=_canonical_item_decider,
+        )
+        await session.commit()
+
+    assert status == "COMPLETED"
+    # Three consecutive failures open the breaker; the remaining five issues
+    # are skipped instead of paying one timeout each.
+    assert fake.dhlab_calls == 3
+
+    async with factory() as session:
+        coverage = await session.scalar(
+            text(
+                "SELECT coverage FROM investigation_modules "
+                "WHERE investigation_id = CAST(:id AS uuid) AND module = 'BUSINESS_ROLES'"
+            ),
+            {"id": investigation_id},
+        )
+        audit = await session.scalar(
+            text(
+                "SELECT payload FROM audit_log WHERE investigation_id = CAST(:id AS uuid) "
+                "AND event_type = 'LEAD_EXECUTED' ORDER BY id DESC LIMIT 1"
+            ),
+            {"id": investigation_id},
+        )
+
+    assert coverage["concordance_error_count"] == 3
+    assert coverage["concordance_skipped_count"] == 5
+    assert audit["concordance_skipped"] == 5
+
+
+async def test_nb_media_stops_at_time_budget(nb_pipeline_client, monkeypatch) -> None:
+    """The wall-clock budget ends the issue loop and is reported, not hidden."""
+    from apps.api.app.services.executors import nb_media as nb_media_module
+
+    monkeypatch.setattr(nb_media_module, "NB_LEAD_TIME_BUDGET_SECONDS", 15.0)
+    http, created, factory = nb_pipeline_client
+    investigation_id = await _create_company(http, created, name="Budget Probe AS")
+    lead_id = await _admit_lead(http, investigation_id, query="Budget Probe AS")
+    lead = await _lead_from_row(factory, investigation_id, lead_id)
+
+    fake = _FailingDhlabClient()
+    ticks = iter(range(0, 10_000, 10))
+    async with factory() as session:
+        status = await execute_nb_media_lead(
+            session,
+            uuid.UUID(investigation_id),
+            uuid.UUID(lead_id),
+            lead,
+            client=fake,
+            access_decider=_canonical_item_decider,
+            clock=lambda: next(ticks),
+        )
+        await session.commit()
+
+    assert status == "COMPLETED"
+    assert fake.dhlab_calls == 1
+    async with factory() as session:
+        audit = await session.scalar(
+            text(
+                "SELECT payload FROM audit_log WHERE investigation_id = CAST(:id AS uuid) "
+                "AND event_type = 'LEAD_EXECUTED' ORDER BY id DESC LIMIT 1"
+            ),
+            {"id": investigation_id},
+        )
+    assert audit["stop_reason"] == "time_budget_reached"
+
+
 async def test_adapter_fetch_page_image_contract(monkeypatch) -> None:
     """fetch_page_image returns image bytes and fails typed, never bypassing
     access control or reading past the bounded size."""

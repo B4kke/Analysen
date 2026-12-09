@@ -51,6 +51,7 @@ export type ModuleState = {
     content_fragment_error_count?: number;
     iiif_error_count?: number;
     concordance_error_count?: number;
+    concordance_skipped_count?: number;
     crop_unavailable_count?: number;
     identity_match_count?: number;
     identity_probable_count?: number;
@@ -204,6 +205,7 @@ export type CoverageEntry = {
   content_fragment_error_count?: number;
   iiif_error_count?: number;
   concordance_error_count?: number;
+  concordance_skipped_count?: number;
   crop_unavailable_count?: number;
   identity_match_count?: number;
   identity_probable_count?: number;

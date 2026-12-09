@@ -84,6 +84,7 @@ class CoverageEntry(BaseModel):
     content_fragment_error_count: int = 0
     iiif_error_count: int = 0
     concordance_error_count: int = 0
+    concordance_skipped_count: int = 0
     crop_unavailable_count: int = 0
     identity_match_count: int = 0
     identity_probable_count: int = 0

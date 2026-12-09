@@ -390,6 +390,8 @@ En NB-search må være bounded:
 - max pages per issue,
 - max page/image fetches,
 - max concordances,
+- wall-clock-budsjett per lead med eksplisitt `stop_reason`,
+- circuit breaker ved gjentatte DH-lab-feil; hoppede forsøk rapporteres i coverage,
 - dedup på item/page/query,
 - stop ved gjentatte/dupliserte resultater,
 - stop når identity forblir unresolved etter relevante signaler,

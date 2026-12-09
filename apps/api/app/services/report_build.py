@@ -437,6 +437,7 @@ async def build_report_document(
             content_fragment_error_count=module.coverage.content_fragment_error_count,
             iiif_error_count=module.coverage.iiif_error_count,
             concordance_error_count=module.coverage.concordance_error_count,
+            concordance_skipped_count=module.coverage.concordance_skipped_count,
             crop_unavailable_count=module.coverage.crop_unavailable_count,
             identity_match_count=module.coverage.identity_match_count,
             identity_probable_count=module.coverage.identity_probable_count,

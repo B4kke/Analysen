@@ -21,6 +21,7 @@ type Coverage = {
   content_fragment_error_count?: number;
   iiif_error_count?: number;
   concordance_error_count?: number;
+  concordance_skipped_count?: number;
   time_from?: string | null;
   time_to?: string | null;
 };
@@ -69,6 +70,7 @@ function coverageDetail(coverage: Coverage): string | null {
   if (num(coverage.content_fragment_error_count)) parts.push(`Sideoppslag feilet: ${coverage.content_fragment_error_count}`);
   if (num(coverage.iiif_error_count)) parts.push(`IIIF-feil: ${coverage.iiif_error_count}`);
   if (num(coverage.concordance_error_count)) parts.push(`DH-lab-feil: ${coverage.concordance_error_count}`);
+  if (num(coverage.concordance_skipped_count)) parts.push(`DH-lab hoppet over: ${coverage.concordance_skipped_count}`);
   if ((coverage.endpoints ?? []).length > 0) parts.push(`Endepunkt: ${coverage.endpoints!.join(", ")}`);
   if ((coverage.query_classes ?? []).length > 0) parts.push(`Spørringsklasse: ${coverage.query_classes!.join(", ")}`);
   if (coverage.time_from || coverage.time_to) parts.push(`Tidsrom: ${coverage.time_from ?? "–"}–${coverage.time_to ?? "–"}`);

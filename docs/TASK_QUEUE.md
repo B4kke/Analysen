@@ -479,8 +479,9 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 
 
 ### AQ-059 — Tids-/itembudsjett for NB-media per lead
-**Status:** READY
+**Status:** DONE
 **Prioritet:** P1
 **Avhenger av:** AQ-031
 **Leveranse:** Avgrense antall katalogene items og total ventetid per NB-lead; hopp over/backoff ved gjentatte DH-lab 5xx i stedet for å vente per item; rapporter delvis dekning eksplisitt.
 **Acceptance:** Et WEB_MEDIA-pass kan ikke holdes i mange minutter av én NB-lead; coverage viser forsøkt/fullført/hoppet over; live- eller fixture-regresjon; full CI.
+**Verifisert 2026-12-09:** Eksisterende item-cap (`MAX_ISSUES_PER_QUERY=25`) er supplert med (1) wall-clock-budsjett `NB_LEAD_TIME_BUDGET_SECONDS=120` kontrollert mellom items og rapportert som `stop_reason=time_budget_reached`, og (2) circuit breaker etter 3 påfølgende DH-lab-feil; resterende items hoppes over i stedet for å betale en timeout hver. `concordance_skipped_count` flyter fra executor via coverage-ledger og report.json til web/rapport, og `concordance_skipped` finnes i `LEAD_EXECUTED`-auditen. To nye PostgreSQL-integrasjonstester beviser 8 items → kun 3 DH-lab-kall + 5 skipped, og at tidsbudsjettet stopper løkken med eksplisitt stop reason. 14 NB-pipeline-tester og full suite 692 passed / 4 skipped grønne; Ruff/mypy/Next-bygg grønt.

@@ -39,6 +39,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Protocol
@@ -80,6 +82,13 @@ MAX_ORIGINAL_URL_BRIDGES = 5
 MAX_ISSUES_PER_QUERY = 25
 MAX_PAGES_PER_ISSUE = 5
 MAX_DUPLICATE_SKIPS = 25
+# Wall-clock ceiling for one NB lead. Checked between issues, so the worst case
+# is this budget plus one bounded upstream call.
+NB_LEAD_TIME_BUDGET_SECONDS = 120.0
+# Stop calling a failing DH-lab after this many consecutive errors instead of
+# paying one timeout per remaining issue. Skipped issues are reported, never
+# silently treated as "no context".
+MAX_CONSECUTIVE_CONCORDANCE_ERRORS = 3
 
 # DH-lab /conc bounds from docs/NATIONAL_LIBRARY.md ("bounded window/limit").
 CONC_WINDOW = 10
@@ -422,6 +431,7 @@ async def execute_nb_media_lead(
     access_decider: Any | None = None,
     page_ocr_fn: PageOcrFn | None = None,
     crop_ocr_fn: PageOcrFn | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> str:
     """Execute one admitted PENDING ``nb_newspaper_search`` lead.
 
@@ -512,6 +522,8 @@ async def execute_nb_media_lead(
     candidate_count = len(issues)
     located_count = 0
     concordance_count = 0
+    concordance_skipped = 0
+    consecutive_concordance_errors = 0
     mention_count = 0
     fulltext_count = 0
     restricted_count = 0
@@ -530,8 +542,12 @@ async def execute_nb_media_lead(
     earliest_issued: date | None = None
     latest_issued: date | None = None
     stop_reason = "issue_cap_reached" if capped else "completed"
+    started_at = clock()
 
     for issue in issues:
+        if clock() - started_at >= NB_LEAD_TIME_BUDGET_SECONDS:
+            stop_reason = "time_budget_reached"
+            break
         item_id = _field(issue, "item_id")
         issue_urn = _field(issue, "issue_urn")
         publication = _field(issue, "publication")
@@ -587,15 +603,23 @@ async def execute_nb_media_lead(
             if _field(page, "page_urn") is not None
         ]
         conc_by_urn: dict[str, str] = {}
+        concs: list[Any]
         if page_urns and verdict.allow_context:
-            dhlab_attempted = True
-            try:
-                concs = await resolved_client.dhlab_conc(
-                    page_urns, query, window=CONC_WINDOW, limit=CONC_LIMIT
-                )
-            except Exception:
-                concordance_errors += 1
+            if consecutive_concordance_errors >= MAX_CONSECUTIVE_CONCORDANCE_ERRORS:
+                concordance_skipped += 1
                 concs = []
+            else:
+                dhlab_attempted = True
+                try:
+                    concs = await resolved_client.dhlab_conc(
+                        page_urns, query, window=CONC_WINDOW, limit=CONC_LIMIT
+                    )
+                except Exception:
+                    concordance_errors += 1
+                    consecutive_concordance_errors += 1
+                    concs = []
+                else:
+                    consecutive_concordance_errors = 0
             for conc in concs or []:
                 urn = _field(conc, "urn")
                 context = _field(conc, "context")
@@ -854,6 +878,7 @@ async def execute_nb_media_lead(
             "content_fragment_error_count": content_fragment_errors,
             "iiif_error_count": iiif_errors,
             "concordance_error_count": concordance_errors,
+            "concordance_skipped_count": concordance_skipped,
             "crop_unavailable_count": crop_skipped,
             "identity_match_count": identity_match_count,
             "identity_probable_count": identity_probable_count,
@@ -886,6 +911,7 @@ async def execute_nb_media_lead(
             "content_fragment_errors": content_fragment_errors,
             "iiif_errors": iiif_errors,
             "concordance_errors": concordance_errors,
+            "concordance_skipped": concordance_skipped,
             "identity_match_count": identity_match_count,
             "identity_probable_count": identity_probable_count,
             "identity_unresolved_count": identity_unresolved_count,
