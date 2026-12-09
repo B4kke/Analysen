@@ -4,13 +4,13 @@ from uuid import UUID, uuid4
 
 import httpx
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.app.core.config import get_settings
-from apps.api.app.core.database import get_db_session
+from apps.api.app.core.database import get_db_session, get_session_factory
 from apps.api.app.domain.identifiers import InvalidOrganizationNumber, normalize_orgnr
 from apps.api.app.domain.models import (
     BrregIngestResult,
@@ -18,6 +18,7 @@ from apps.api.app.domain.models import (
     InvestigationDetail,
     InvestigationRecord,
     Lead,
+    ResearchPassState,
     ResolutionReview,
     TargetType,
     VerificationLeadRequest,
@@ -43,6 +44,7 @@ from apps.api.app.repositories.investigations import (
     get_investigation,
     get_investigation_record,
     get_modules,
+    get_research_state,
     propose_lead,
     update_scope,
 )
@@ -50,6 +52,7 @@ from apps.api.app.services.brreg_normalization import normalize_brreg_organizati
 from apps.api.app.services.lead_executor import execute_lead
 from apps.api.app.services.raw_store import RawSnapshotUnavailable, load_raw_bytes
 from apps.api.app.services.report_sections import report_sections
+from apps.api.app.services.research_events import research_event_stream
 from apps.api.app.services.research_heartbeat import populate_heartbeat
 from apps.api.app.services.scope_gate import check_research_scope
 from apps.api.app.sources.brreg import BrregAdapter
@@ -98,6 +101,50 @@ async def get_investigation_endpoint(
         return detail
     except InvestigationNotFound as exc:
         raise HTTPException(status_code=404, detail="Investigation not found") from exc
+
+
+@router.get("/{investigation_id}/events")
+async def research_events_endpoint(
+    investigation_id: str,
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+    last_event_id_query: Annotated[str | None, Query(alias="last_event_id")] = None,
+) -> StreamingResponse:
+    """SSE stream of public pass status and worker heartbeat.
+
+    Polling of the detail route remains the authority for terminal state; a
+    dropped or reconnected stream never marks a job complete.
+    """
+    try:
+        parsed_id = UUID(investigation_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid investigation id") from exc
+
+    factory = get_session_factory()
+    async with factory() as session:
+        try:
+            await get_investigation_record(session, parsed_id)
+        except InvestigationNotFound as exc:
+            raise HTTPException(status_code=404, detail="Investigation not found") from exc
+
+    async def load_state() -> ResearchPassState | None:
+        async with factory() as session:
+            try:
+                return await get_research_state(session, parsed_id)
+            except InvestigationNotFound:
+                return None
+
+    return StreamingResponse(
+        research_event_stream(
+            parsed_id,
+            state_loader=load_state,
+            last_event_id=last_event_id_query or last_event_id,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/{investigation_id}/evidence/{evidence_id}/raw")

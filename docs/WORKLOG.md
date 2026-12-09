@@ -62,6 +62,9 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 
 - AQ-041 lukket: UI-flyten er gjort eksplisitt fra «opprett og start» til kø → worker → resultat. REQUESTED/ENQUEUED/RUNNING skilles sannferdig, module-navn/status er menneskelige, fasefremdrift erstatter misvisende totalprosent, og autostart-feil åpner fortsatt den opprettede saken med varsel. Ny permanent Chromium-smoke i CI kjører API + Dramatiq + Next mot isolert PostgreSQL/Redis ved 390×844; CI #271 grønn med 596 pass / 5 skip. AQ-042 opprettet for ekte worker-heartbeat/SSE.
 
+## 2026-12-09
+- AQ-042 lukket: `GET /investigations/{id}/events` er en avgrenset SSE-strøm med kun offentlig checkpoint-data (status, jobb-ID, fasetidspunkter, heartbeat-ferskhet). Ingen historikkavspilling; fremmed `Last-Event-ID` ignoreres; terminaltilstand kommer utelukkende fra lagret audit-status, aldri fra manglende heartbeat, Redis-feil eller reconnect. Web viser live-strøm-status og beholder polling som autoritativ sluttstatus. 15 nye tester inkl. ekte Redis-roundtrip og kryss-jobb-isolasjon; full suite 684 passed / 5 skipped, Ruff/mypy/Next.js typecheck og bygg grønne.
+
 
 - 2026-11-21 — AQ-043: V2-dokumentasjon, source-switch ved lead execution, intel-first detaljside og regresjonstester. CI/lokal runtime og live-kildekontroll gjenstår; ikke markert DONE.
 

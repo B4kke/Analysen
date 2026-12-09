@@ -352,11 +352,12 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Verifisert 2026-09-19:** Opprettelse med minst ett valgt søkeområde auto-starter research; detaljsiden skiller REQUESTED, ENQUEUED og RUNNING uten å fremstille kø som worker-kjøring, viser jobb-/fasetidspunkter og bruker fasefremdrift i stedet for en oppdiktet totalprosent. Siste code-head ble validert i CI run #271: Alembic/Ruff/mypy grønne, 596 passed / 5 skipped, Next.js build grønt og ny Playwright/Chromium-gate bestod hele 390×844-flyten med auto-start, eksplisitt ENQUEUED/RUNNING, terminalstatus, stale/recovery, rapport og rerun.
 
 ### AQ-042 — Worker-heartbeat og live aktivitetsstrøm
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P1
 **Avhenger av:** AQ-041
 **Leveranse:** Ekte liveness-signal fra worker under RUNNING og en lett event-/SSE-strøm til web som kan vise siste aktivitet uten polling av uendret status. Signalet skal beskrive offentlig arbeidsfase/checkpoint, aldri modellens skjulte resonnering.
 **Acceptance:** UI kan skille «worker startet» fra «nylig heartbeat mottatt» og «ingen fersk heartbeat» uten å terminalisere jobben på gjetning; reconnect er robust; heartbeat knyttes til korrekt job_id og stopper ved terminaltilstand; tests dekker stale heartbeat, reconnect og kryss-jobb-isolasjon.
+**Verifisert 2026-12-09:** `GET /investigations/{id}/events` (SSE) leverer `status`/`heartbeat`/`end` med kun offentlig checkpoint-data (status, jobb-ID, fasettidspunkter, heartbeat-ferskhet). Hver tilkobling starter med lagret status uten historikkavspilling; `Last-Event-ID` fra annen jobb ignoreres; strømmen avsluttes kun på lagret terminalstatus eller når saken ikke finnes, aldri på manglende/gammel heartbeat eller Redis-feil. Web abonnerer via `EventSource` mens jobben er RUNNING, viser eksplisitt tilkoblet/gjenoppretter/avsluttet og beholder polling som autoritativ sluttstatus. 15 nye tester (`tests/test_research_events.py`) dekker formattering, ugyldig/egen/fremmed kursor, reconnect-snapshot, stale/missing heartbeat, Redis-unavailable, kryss-jobb-isolasjon (kun egen nøkkel leses), terminal avslutning og ekte Redis-roundtrip; full suite 684 passed / 5 skipped, Ruff og mypy (90 kildefiler) rene, Next.js typecheck og produksjonsbygg grønne.
 
 
 ### AQ-043 — V2, source-gate og intel-first gjennomgang

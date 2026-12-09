@@ -132,6 +132,19 @@ function lastResearchTimestamp(research: InvestigationDetail["research"]): strin
 type StepState = "done" | "active" | "todo" | "failed";
 type FlowStep = { label: string; state: StepState; detail: string | null };
 
+type LiveHeartbeatStatus = "fresh" | "stale" | "missing" | "unavailable";
+type LiveStream = {
+  connection: "idle" | "connecting" | "open" | "reconnecting" | "closed";
+  heartbeatAt: string | null;
+  heartbeatStatus: LiveHeartbeatStatus | null;
+};
+
+const idleLiveStream: LiveStream = {
+  connection: "idle",
+  heartbeatAt: null,
+  heartbeatStatus: null,
+};
+
 function researchSteps(research: InvestigationDetail["research"]): {
   steps: FlowStep[];
   stageProgress: number;
@@ -204,6 +217,7 @@ export default function InvestigationPage() {
   const [runOk, setRunOk] = useState(false);
   const [inflight, setInflight] = useState(false);
   const [lastRefreshAt, setLastRefreshAt] = useState<Date | null>(null);
+  const [liveStream, setLiveStream] = useState<LiveStream>(idleLiveStream);
 
   const loadInvestigation = useCallback(
     async (signal?: AbortSignal) => {
@@ -248,6 +262,7 @@ export default function InvestigationPage() {
     setRunOk(false);
     setInflight(false);
     setLastRefreshAt(null);
+    setLiveStream(idleLiveStream);
 
     const warningKey = `analysen:start-warning:${id}`;
     const warning = window.sessionStorage.getItem(warningKey);
@@ -266,6 +281,7 @@ export default function InvestigationPage() {
   }, [id, loadInvestigation]);
 
   const researchStatus = investigation?.research.status;
+  const researchJobId = investigation?.research.job_id;
   useEffect(() => {
     if (!researchStatus || !activeStatuses.includes(researchStatus)) return;
     let cancelled = false;
@@ -282,6 +298,67 @@ export default function InvestigationPage() {
       window.clearTimeout(timer);
     };
   }, [researchStatus, loadInvestigation]);
+
+  useEffect(() => {
+    if (researchStatus !== "RUNNING" || !researchJobId || typeof EventSource === "undefined") {
+      setLiveStream(idleLiveStream);
+      return;
+    }
+    let closed = false;
+    const source = new EventSource(`${API_BASE}/api/v1/investigations/${id}/events`);
+    setLiveStream({ connection: "connecting", heartbeatAt: null, heartbeatStatus: null });
+
+    const setConnection = (connection: LiveStream["connection"]) => {
+      if (!closed) setLiveStream((previous) => ({ ...previous, connection }));
+    };
+    source.onopen = () => setConnection("open");
+    // EventSource reconnects on its own. A dropped stream is never a terminal
+    // signal: detail polling remains the authority for job completion.
+    source.onerror = () => {
+      setConnection(source.readyState === EventSource.CLOSED ? "closed" : "reconnecting");
+    };
+    const heartbeatListener = (event: MessageEvent<string>) => {
+      try {
+        const payload = JSON.parse(event.data) as {
+          job_id?: string;
+          heartbeat_at?: string | null;
+          heartbeat_status?: LiveHeartbeatStatus;
+        };
+        if (payload.job_id !== researchJobId || closed) return;
+        setLiveStream({
+          connection: "open",
+          heartbeatAt: payload.heartbeat_at ?? null,
+          heartbeatStatus: payload.heartbeat_status ?? "missing",
+        });
+      } catch {
+        // Malformed event is ignored; polling still shows the stored state.
+      }
+    };
+    const statusListener = (event: MessageEvent<string>) => {
+      try {
+        const payload = JSON.parse(event.data) as { status?: ResearchStatus };
+        if (payload.status && !activeStatuses.includes(payload.status)) {
+          source.close();
+          setConnection("closed");
+          void loadInvestigation();
+        }
+      } catch {
+        // Ignore malformed status events.
+      }
+    };
+    const endListener = () => {
+      source.close();
+      setConnection("closed");
+      void loadInvestigation();
+    };
+    source.addEventListener("heartbeat", heartbeatListener as EventListener);
+    source.addEventListener("status", statusListener as EventListener);
+    source.addEventListener("end", endListener);
+    return () => {
+      closed = true;
+      source.close();
+    };
+  }, [id, researchStatus, researchJobId, loadInvestigation]);
 
   async function startResearchPass() {
     if (!investigation || activeStatuses.includes(investigation.research.status) || inflight) return;
@@ -332,14 +409,28 @@ export default function InvestigationPage() {
 
   const research = investigation.research;
   const isActive = activeStatuses.includes(research.status);
-  const heartbeatFresh = !stale && research.heartbeat_status === "fresh";
+  // Stream data is only a fresher view of the same public checkpoint; stored
+  // status remains authoritative and is never inferred from stream liveness.
+  const heartbeatStatus = liveStream.heartbeatStatus ?? research.heartbeat_status;
+  const heartbeatAt = liveStream.heartbeatAt ?? research.heartbeat_at;
+  const heartbeatFresh = !stale && heartbeatStatus === "fresh";
   const heartbeatMessage = stale
     ? "Kan ikke bekrefte worker-status: API-data er foreldet."
-    : research.heartbeat_status === "fresh"
+    : heartbeatStatus === "fresh"
       ? "Nylig livstegn fra worker."
-      : research.heartbeat_status === "unavailable"
+      : heartbeatStatus === "unavailable"
         ? "Heartbeat-tjenesten er utilgjengelig. Jobben er ikke bekreftet avsluttet."
         : "Ingen ferske livstegn. Jobben kan jobbe, være blokkert eller ha stoppet; sluttstatus er ikke bekreftet.";
+  const liveMessage =
+    research.status !== "RUNNING"
+      ? ""
+      : liveStream.connection === "open"
+        ? "Live-strøm tilkoblet."
+        : liveStream.connection === "reconnecting"
+          ? "Live-strøm avbrutt; prøver å koble til på nytt. Polling fortsetter."
+          : liveStream.connection === "closed"
+            ? "Live-strømmen er avsluttet. Polling fortsetter."
+            : "Kobler til live-strøm …";
   const view = researchView[research.status];
   const timestamp = lastResearchTimestamp(research);
   const flow = researchSteps(research);
@@ -421,7 +512,8 @@ export default function InvestigationPage() {
         {research.status === "RUNNING" && (
           <div role="status" className={heartbeatFresh ? "form-success" : "form-error"}>
             {heartbeatMessage}
-            {research.heartbeat_at && <> Siste livstegn: {formatDate(research.heartbeat_at)}.</>}
+            {heartbeatAt && <> Siste livstegn: {formatDate(heartbeatAt)}.</>}
+            {liveMessage && <> {liveMessage}</>}
           </div>
         )}
         <div className="research-timeline" aria-label="Research-tidspunkter">

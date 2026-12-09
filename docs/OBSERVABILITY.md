@@ -22,5 +22,9 @@ Audit er append-only og brukerorientert: hvem gjorde hva med investigation. Debu
 Legg senere OpenTelemetry rundt source calls, queue jobs og model calls. Ikke send rå persondata til ekstern telemetry-provider uten eksplisitt vurdering.
 
 
-## Worker heartbeat (AQ-042)
-API-detaljen beriker RUNNING med et jobb-/saksbundet Redis-livstegn fra workerens faktiske event loop. Pulsintervall 10 s; fersk inntil 30 s; TTL 120 s. Redis-feil, manglende eller gammelt livstegn terminaliserer aldri en jobb. GUI viser eksplisitt usikker liveness og beholder eksisterende polling. CPU-blokkering kan gi gammelt livstegn selv om worker arbeider. SSE/reconnect er fortsatt ikke implementert.
+## Worker heartbeat og live-strøm (AQ-042)
+API-detaljen beriker RUNNING med et jobb-/saksbundet Redis-livstegn fra workerens faktiske event loop. Pulsintervall 10 s; fersk inntil 30 s; TTL 120 s. Redis-feil, manglende eller gammelt livstegn terminaliserer aldri en jobb. CPU-blokkering kan gi gammelt livstegn selv om worker arbeider.
+
+`GET /api/v1/investigations/{id}/events` er en lett SSE-strøm som kun bærer offentlig checkpoint-data: passstatus, jobb-ID, fasettidspunkter og heartbeat-ferskhet. Den bærer aldri modellresonnering, prompt, evidens eller persondata. Hver tilkobling innledes med gjeldende lagrede status; hendelseshistorikk spilles ikke av, så en gammel nettleserkursor kan ikke gjenopplive en tidligere jobb. `Last-Event-ID` fra en annen jobb logges og ignoreres. Strømmen avsluttes ved terminal passstatus eller når saken ikke lenger finnes, og klienten lukker så strømmen.
+
+Reconnect er klientstyrt (`EventSource`) og skal aldri tolkes som terminaltilstand: GUI viser eksplisitt «tilkoblet», «gjenoppretter» eller «avsluttet», og beholder eksisterende polling av detaljruten som autoritativ kilde til sluttstatus. En heartbeat som blir gammel gir `stale`, ikke `COMPLETED`/`FAILED`.

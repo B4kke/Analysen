@@ -14,12 +14,12 @@ Implementert:
 - `POST /investigations/{id}/leads` (201; refuserte forslag lagres som BLOCKED, ikke feil)
 - `POST /investigations/{id}/leads/{lead_id}/execute`
 - `POST /investigations/{id}/research/run` (202, legger én avgrenset worker-pass på kø)
+- `GET /investigations/{id}/events` (SSE; public pass status og worker-heartbeat)
 - `GET /investigations/{id}/export`
 - `DELETE /investigations/{id}` (204)
 
 Planlagt:
 - `POST /investigations/{id}/pause`
-- `GET /investigations/{id}/events` (SSE)
 - `GET /investigations/{id}/coverage`
 
 ### Create contract
@@ -84,6 +84,7 @@ Implementert (alle deterministiske og modellfrie; modellen foreslår, gaten best
 - `POST /investigations/{id}/leads`: valider og lagr forslag; returnerer `PENDING` eller `BLOCKED` med årsak + `LEAD_PROPOSED`-audit. Passive discovery-triggere kan aldri bli `PENDING`.
 - `POST /investigations/{id}/leads/{lead_id}/execute`: kjør ett PENDING-lead (allowlisted typer: `brreg_organization_lookup`, `searxng_discovery`, `web_document_fetch`, `pdf_document_process`, hver til sin executor via source-router). Gaten sjekkes på nytt ved kjøring. Returnerer terminal `COMPLETED`/`BLOCKED`/`FAILED` med coverage-oppdatering og audit.
 - `POST /investigations/{id}/research/run`: 202 med `{investigation_id, status: ENQUEUED, job_id}`. REQUESTED committes før publisering, ENQUEUED etter bekreftet send. Aktiv REQUESTED/ENQUEUED/RUNNING gir 409; broker-feil lagres som FAILED/enqueue_failed og gir 503. Passet har default maks 10 leads, velger frontier → evaluerer trigger → kjører og committer per lead. STARTED/COMPLETED/FAILED har samme jobb-ID. Ukjent/unexpected worker-feil rulles tilbake og får eksplisitt FAILED/research_pass_failed uten raw exception-tekst. Kilde-/lead-feil er terminale leads og vises i summary.failed for et ellers fullført pass.
+- `GET /investigations/{id}/events`: `text/event-stream` med `event: status` (lagret passstatus), `event: heartbeat` (job-bundet ferskhet: `fresh`, `stale`, `missing` eller `unavailable`) og `event: end` (strømmen avsluttes; `reason` er `terminal` eller `investigation_unavailable`). Hver tilkobling starter med gjeldende lagrede status; historikk spilles ikke av. En `Last-Event-ID` fra en annen jobb ignoreres. En droppet eller gjenoppkoblet strøm er aldri et fullføringssignal — polling av detaljruten er autoritativ for terminal status. Ukjent sak gir 404 før strømmen åpnes.
 
 ## Claims/evidence
 Planlagt:

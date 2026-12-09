@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID
 
 import structlog
@@ -30,6 +31,29 @@ def _client() -> Redis:
     )
 
 
+HeartbeatStatus = Literal["missing", "fresh", "stale"]
+
+
+def heartbeat_freshness(
+    value: bytes | str | None,
+    *,
+    now: datetime,
+) -> tuple[datetime | None, HeartbeatStatus]:
+    """Classify a stored signal. A missing, invalid or old value is not terminal."""
+    if value is None:
+        return None, "missing"
+    try:
+        stamp = datetime.fromisoformat(value.decode() if isinstance(value, bytes) else value)
+        if stamp.tzinfo is None:
+            return None, "missing"
+        age = (now - stamp).total_seconds()
+        if age < -5:
+            return None, "missing"
+    except (ValueError, UnicodeError):
+        return None, "missing"
+    return stamp, "fresh" if age <= FRESH_SECONDS else "stale"
+
+
 def apply_heartbeat(
     state: ResearchPassState,
     value: bytes | str | None,
@@ -39,21 +63,7 @@ def apply_heartbeat(
     """A missing, invalid or old signal is never a terminal state."""
     if state.status != ResearchPassStatus.RUNNING or state.job_id is None:
         return
-    state.heartbeat_status = "missing"
-    state.heartbeat_at = None
-    if value is None:
-        return
-    try:
-        stamp = datetime.fromisoformat(value.decode() if isinstance(value, bytes) else value)
-        if stamp.tzinfo is None:
-            return
-        age = (now - stamp).total_seconds()
-        if age < -5:
-            return
-    except (ValueError, UnicodeError):
-        return
-    state.heartbeat_at = stamp
-    state.heartbeat_status = "fresh" if age <= FRESH_SECONDS else "stale"
+    state.heartbeat_at, state.heartbeat_status = heartbeat_freshness(value, now=now)
 
 
 async def populate_heartbeat(investigation_id: UUID, state: ResearchPassState) -> None:
