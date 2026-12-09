@@ -22,13 +22,20 @@ from apps.api.app.services.research_heartbeat import heartbeat_freshness, heartb
 StateLoader = Callable[[], Awaitable[ResearchPassState | None]]
 
 POLL_SECONDS = 1.0
-STATUS_CHECK_SECONDS = 5.0
+STATUS_CHECK_SECONDS = 2.0
 REDIS_TIMEOUT_SECONDS = 2.0
 RETRY_MILLISECONDS = 2500
 
 HEARTBEAT_EVENT = "heartbeat"
 STATUS_EVENT = "status"
 END_EVENT = "end"
+ACTIVE_STATUSES = frozenset(
+    {
+        ResearchPassStatus.REQUESTED,
+        ResearchPassStatus.ENQUEUED,
+        ResearchPassStatus.RUNNING,
+    }
+)
 
 
 def _client() -> Redis:
@@ -103,12 +110,12 @@ async def research_event_stream(
     if state is None:
         yield format_event(END_EVENT, {"reason": "investigation_unavailable"})
         return
-    yield format_event(
+    yield f"retry: {RETRY_MILLISECONDS}\n" + format_event(
         STATUS_EVENT,
         _status_payload(state),
         event_id=f"{state.job_id}:status:{state.status.value}" if state.job_id else None,
     )
-    if state.status != ResearchPassStatus.RUNNING or state.job_id is None:
+    if state.status not in ACTIVE_STATUSES or state.job_id is None:
         yield format_event(END_EVENT, {"reason": "terminal"})
         return
 
@@ -124,9 +131,13 @@ async def research_event_stream(
 
     client = client_factory()
     last_emitted: tuple[str | None, str] | None = None
+    last_status = state.status
     elapsed = 0.0
     try:
         while True:
+            # The key is job-scoped and only the worker writes it, so a value
+            # found while status is still ENQUEUED is real worker activity, not
+            # a guess. A missing value remains an uncertainty label.
             stamp: datetime | None
             freshness: str
             try:
@@ -154,7 +165,9 @@ async def research_event_stream(
             if state is None:
                 yield format_event(END_EVENT, {"reason": "investigation_unavailable"})
                 return
-            if state.job_id != job_id or state.status != ResearchPassStatus.RUNNING:
+            if state.status != last_status or state.job_id != job_id:
+                last_status = state.status
+                last_emitted = None
                 yield format_event(
                     STATUS_EVENT,
                     _status_payload(state),
@@ -162,6 +175,10 @@ async def research_event_stream(
                     if state.job_id
                     else None,
                 )
+            if state.job_id != job_id:
+                yield format_event(END_EVENT, {"reason": "job_changed"})
+                return
+            if state.status not in ACTIVE_STATUSES:
                 yield format_event(END_EVENT, {"reason": "terminal"})
                 return
     finally:

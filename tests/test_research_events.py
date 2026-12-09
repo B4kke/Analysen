@@ -159,6 +159,58 @@ async def test_stream_reports_fresh_heartbeat_then_stops_at_terminal_status():
 
 
 @pytest.mark.asyncio
+async def test_stream_waits_through_queue_and_emits_running_heartbeat():
+    case, job = uuid4(), uuid4()
+    redis = FakeRedis({heartbeat_key(case, job): NOW.isoformat().encode()})
+    events = await collect(
+        research_event_stream(
+            case,
+            state_loader=sequence_loader(
+                ResearchPassState(status=ResearchPassStatus.ENQUEUED, job_id=job),
+                running_state(job),
+                ResearchPassState(status=ResearchPassStatus.COMPLETED, job_id=job),
+            ),
+            client_factory=lambda: redis,
+            poll_seconds=0.005,
+            status_check_seconds=0.01,
+        )
+    )
+    parsed = frames(events)
+    assert [frame["data"]["status"] for frame in parsed if frame["event"] == STATUS_EVENT] == [
+        "ENQUEUED",
+        "RUNNING",
+        "COMPLETED",
+    ]
+    heartbeat = next(frame for frame in parsed if frame["event"] == HEARTBEAT_EVENT)
+    assert heartbeat["data"]["heartbeat_status"] in {"fresh", "stale"}
+    assert parsed[0]["retry"] == "2500"
+
+
+@pytest.mark.asyncio
+async def test_job_change_ends_stream_without_mixing_jobs():
+    case, first_job, second_job = uuid4(), uuid4(), uuid4()
+    redis = FakeRedis({heartbeat_key(case, first_job): NOW.isoformat().encode()})
+    events = await collect(
+        research_event_stream(
+            case,
+            state_loader=sequence_loader(
+                running_state(first_job),
+                running_state(second_job),
+            ),
+            client_factory=lambda: redis,
+            poll_seconds=0.005,
+            status_check_seconds=0.01,
+        )
+    )
+    parsed = frames(events)
+    heartbeats = [frame["data"]["job_id"] for frame in parsed if frame["event"] == HEARTBEAT_EVENT]
+    assert heartbeats == [str(first_job)]
+    statuses = [frame["data"]["job_id"] for frame in parsed if frame["event"] == STATUS_EVENT]
+    assert statuses == [str(first_job), str(second_job)]
+    assert parsed[-1]["data"]["reason"] == "job_changed"
+
+
+@pytest.mark.asyncio
 async def test_missing_or_stale_heartbeat_never_terminalizes_the_pass():
     case, job = uuid4(), uuid4()
     redis = FakeRedis({heartbeat_key(case, job): (NOW - timedelta(minutes=5)).isoformat().encode()})

@@ -368,11 +368,12 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Acceptance:** CI grønn, deaktivert kilde når aldri adapteren, 390px smoke grønn, lokal opencode V2 agent-/skill-lasting verifisert. Separat live-kildekontroll kreves.
 
 ### AQ-044 — Full funksjons- og kildeverifikasjon
-**Status:** READY
+**Status:** DONE
 **Prioritet:** P0
 **Avhenger av:** AQ-043
 **Leveranse:** Kartlegg konfigurert kilde vs adapter vs executor vs direkte API; ikke presenter katalogoppføringer som fungerende automatiserte integrasjoner. Verifiser tilgang, provenance, reelle feilstater og dekning med syntetiske virksomheter/offentlige institusjoner. Test også jobbliveness, scope, rapporteksport og mobil GUI. Ingen utvidelse av personkartlegging eller tilgangskontroller.
 **Acceptance:** dokumentert testmatrise med resultat per faktisk rute, ratebegrensede live-smokes, end-to-end med DB/worker og eksplisitte gaps for utilgjengelige kilder.
+**Verifisert 2026-12-09:** Full matrise i `SOURCE_RUNTIME_AUDIT.md`. Live: BRREG (alle direkte ruter 200), Regnskapsregisteret, Common Crawl, GLEIF, RDAP, NB Catalog og SearXNG passerte; GDELT feilet på ekstern 429. API+worker E2E med ekte PostgreSQL/Redis: BRREG-lead fullførte med dokument/evidence/claims og råkilde, SSE viste status→fresh heartbeat→terminal, rapport/eksport/rånedlasting svarte 200. SearXNG-discovery og web-fetch-executor fullførte live; PDF og full web-ekstraksjonswaterfall er eksplisitt ikke live-verifisert i dev-miljøet. Kilde-switch av ga 503 før upstream. Full suite 687 passed / 4 skipped, Ruff/mypy/Next typecheck+bygg grønne, CI ui-smoke grønn på pushet commit. Nye funn: AQ-058 (DELETE under aktivt pass) og AQ-059 (NB-tidsbudsjett).
 
 
 ### AQ-045 — Integrity og kildepolicy på alle innganger
@@ -466,3 +467,19 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 **Prioritet:** P1
 **Leveranse:** Knytt NB Evidence.locator.source_crop og OCR-diagnostikk til typed report og GUI, aldri vis source_crop ved skalert bilde eller utilstrekkelig provenance.
 **Acceptance:** Real PostgreSQL/API report roundtrip, TypeScript build, Playwright-smoke, negative unit tests.
+
+
+### AQ-058 — DELETE av aktiv sak kolliderer med kjørende research-pass
+**Status:** READY
+**Prioritet:** P1
+**Avhenger av:** AQ-041
+**Leveranse:** `DELETE /investigations/{id}` skal avvises eksplisitt (eller kansellere jobben ryddig) mens research er REQUESTED/ENQUEUED/RUNNING; workerens terminale audit skal aldri feile på fremmednøkkel og brenne retries.
+**Acceptance:** Regresjonstest som sletter under aktivt pass; eksplisitt HTTP-status og audit; ingen forsvunnet sak med fortsatt kjørende jobb; full CI.
+
+
+### AQ-059 — Tids-/itembudsjett for NB-media per lead
+**Status:** READY
+**Prioritet:** P1
+**Avhenger av:** AQ-031
+**Leveranse:** Avgrense antall katalogene items og total ventetid per NB-lead; hopp over/backoff ved gjentatte DH-lab 5xx i stedet for å vente per item; rapporter delvis dekning eksplisitt.
+**Acceptance:** Et WEB_MEDIA-pass kan ikke holdes i mange minutter av én NB-lead; coverage viser forsøkt/fullført/hoppet over; live- eller fixture-regresjon; full CI.

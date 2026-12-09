@@ -64,6 +64,7 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 
 ## 2026-12-09
 - AQ-042 lukket: `GET /investigations/{id}/events` er en avgrenset SSE-strøm med kun offentlig checkpoint-data (status, jobb-ID, fasetidspunkter, heartbeat-ferskhet). Ingen historikkavspilling; fremmed `Last-Event-ID` ignoreres; terminaltilstand kommer utelukkende fra lagret audit-status, aldri fra manglende heartbeat, Redis-feil eller reconnect. Web viser live-strøm-status og beholder polling som autoritativ sluttstatus. 15 nye tester inkl. ekte Redis-roundtrip og kryss-jobb-isolasjon; full suite 684 passed / 5 skipped, Ruff/mypy/Next.js typecheck og bygg grønne.
+- AQ-044 lukket: full live kilde-/funksjonsmatrise i `SOURCE_RUNTIME_AUDIT.md`. BRREG-direkterutene, Regnskapsregisteret, Common Crawl, GLEIF, RDAP, NB Catalog og SearXNG passerte; GDELT er ekstern 429. API+worker E2E med ekte PostgreSQL/Redis og live BRREG ga dokument/evidence/claims/råkilde, SSE vise status→fresh heartbeat→terminal, og rapport/eksport/rånedlasting svarte 200. SearXNG-discovery og web-fetch-executor fullførte live; PDF og full web-ekstraksjonswaterfall er dokumentert som ikke live-verifisert i dev-miljøet. Kilde-switch av ga 503 før upstream. 687 passed / 4 skipped, Ruff/mypy/Next-bygg grønne, CI ui-smoke grønn. Nye funn: AQ-058 (DELETE under aktivt pass) og AQ-059 (NB-tidsbudsjett).
 
 
 - 2026-11-21 — AQ-043: V2-dokumentasjon, source-switch ved lead execution, intel-first detaljside og regresjonstester. CI/lokal runtime og live-kildekontroll gjenstår; ikke markert DONE.

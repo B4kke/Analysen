@@ -23,3 +23,41 @@ Switch-kontroll er også innført ved opptak av kjente lead-typer, direkte BRREG
 
 ## Live source check
 A reusable, bounded adapter smoke is available as `python -m scripts.source_smoke`; result counts and failure codes only. Public checks cover BRREG entities, NB Catalog, Common Crawl index, accounts years, GLEIF, GDELT and RDAP; optional local SearXNG. Endpoint reachability was independently confirmed for BRREG entity 974760673 and Common Crawl collinfo on 2026-11-21; this is not adapter/pipeline live verification. Report artifact from the separate Source Contracts workflow is the authoritative adapter result. No tests of disabled entitlements or bulk personal inventories.
+
+## Live verifikasjon 2026-12-09 (AQ-044)
+
+Miljø: lokal Python 3.12 med `requirements-dev.lock` + Trafilatura 2.4 (kun for
+web-ekstraksjonsproben), PostgreSQL 17/pgvector og Redis 7 via Compose, SearXNG i
+Compose, API og Dramatiq-worker startet lokalt. Commit `d2f25de` + denne
+verifiseringen. Kun offentlige virksomheter/institusjoner er brukt; ingen
+personopplysninger er samlet inn eller skrevet i loggen.
+
+| Rute/komponent | Verifisert hvordan | Resultat | Gap/merknad |
+|---|---|---|---|
+| BRREG Enhetsregister, direkte API: søk, enhet, roller, juridiske roller, konsernstruktur | Live HTTP mot `923609016`/søk «Equinor» | HTTP 200 på alle; søk ga 20 treff | Ingen |
+| BRREG rolle-totalbestand (`role-index/status`) | Live HTTP | 200; `available=false`, 0 rader | Indeksen er tom fordi import ikke er kjørt lokalt; ikke en adapterfeil |
+| BRREG lead-executor | API+worker E2E med ekte BRREG-kall | Lead `COMPLETED`; 1 dokument, 1 evidence, 8 claims; raw-nedlasting 200/1777 bytes | Ingen |
+| Regnskapsregisteret | Adapter-smoke | Passert, 15 tilgjengelige år | Kun metadata; ikke regnskapsuttrekk |
+| Common Crawl | Adapter-smoke | Passert, 130 indekser | Ingen |
+| GLEIF | Adapter-smoke | Passert, 1 treff | Ingen |
+| RDAP | Adapter-smoke | Passert, domeneobjekt | Ingen |
+| GDELT | Adapter-smoke | Feilet: HTTP 429 rate limited | Ekstern rate limit; ikke bekreftet kodefeil |
+| SearXNG-adapter | Adapter-smoke mot lokal Compose-instans | Passert, 20 resultater | Krever lokal runtime |
+| SearXNG discovery-executor | API+worker E2E | Lead `COMPLETED`; coverage provider `searxng`, 1-2 queries | Snippets er kun discovery |
+| Web-fetch-executor | API+worker E2E mot `https://www.brreg.no/` | Lead `COMPLETED`; 1 dokument, provider `web_direct`, 0 claims (etter design) | Uten Trafilatura/Crawl4AI/Playwright (bare dev-lock) feiler ekstraksjonen og leadet blir `FAILED/source_error:FetchFailed`; originalbytes lagres likevel hash-verifisert først. Full ekstraksjonswaterfall er kun verifisert i research-imaget |
+| PDF-executor | Integrasjonstester med fixtures | Passert i CI | Ikke live-verifisert lokalt: PyMuPDF/pdfplumber/Tesseract er ikke i dev-lock |
+| NB Catalog-adapter | Adapter-smoke | Passert: 3 119 634 treff, 2 kandidater | Kun katalogmetadata |
+| NB media-executor | Indirekte under WEB_MEDIA-pass | Catalog/contentfragments/contentsearch svarte 200 | DH-lab `/conc` svarte 500 gjentatt; passen ble svært lang per katalogtreff. Egen NB live-workflow er autoritativ og grønn |
+| Kilde-switch av | API startet med `brreg_entities`/`national_library_no` deaktivert i midlertidig config | HTTP 503 `Source disabled: brreg_entities` uten upstream-kall; WEB_MEDIA-passet gjorde ingen NB-kall med NB av | Config avviser deaktivert kilde uten dokumentert `reason` |
+| SSE/jobbliveness | Live-strøm under ekte worker-pass | `status` → `heartbeat` (`fresh`) ×2 → `status COMPLETED` → `end` | Manglende/feil heartbeat terminaliserer aldri; reconnect og fremmed kursor er dekket av tester |
+| Rapport/eksport | Live API på fullført BRREG-sak | `report.json` 200 (8 funn), `report.html` 200, `export` 200, raw 200 | Ingen |
+| Mobil GUI / 390 px | CI `ui-smoke` på pushet commit | Grønn i CI | Lokal Playwright-nedlasting feilet (CDN-timeout); ikke kjørt lokalt |
+| Full testsuite | `pytest -q` med ekte PostgreSQL/Redis | 687 passed, 4 skipped | 4 skips er runtime-avhengige |
+| Porter | Ruff, mypy (90 filer), Next.js typecheck + produksjonsbygg | Alle grønne | Ingen |
+
+Nye funn fra verifiseringen (egne kø-items, ikke fikset her):
+- `DELETE` av en sak mens et research-pass kjører returnerer 204, men workerens avsluttende audit-insert feiler på FK og jobben ender med retry-utmattelse (AQ-058).
+- Et WEB_MEDIA-pass på virksomhet starter NB-seed, og ett NB-lead kan holde passet i mange minutter fordi hvert katalogtreff venter på DH-lab-timeout (AQ-059).
+- Minimal HTML (for eksempel example.com) gir tom ekstrahert tekst selv når HTTP er 200; web-fetch-executoren feiler da korrekt lukket i stedet for å hevde suksess.
+
+Ikke hevdet verifisert: eksterne tilgangsstyrte kilder, full PDF/OCR-kjede i research-imaget, NIM-modellkall, full personresearch eller bulkimport.
