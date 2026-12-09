@@ -361,11 +361,12 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 
 
 ### AQ-043 — V2, source-gate og intel-first gjennomgang
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P0
 **Avhenger av:** AQ-024, AQ-041
 **Leveranse:** OpenCode V2 er eksplisitt standard; source-router respekterer konfigurerte switches ved eksekvering av BRREG, SearXNG og NB; funn vises før teknisk aktivitet og grupperes etter kildebelegg/motstrid.
 **Acceptance:** CI grønn, deaktivert kilde når aldri adapteren, 390px smoke grønn, lokal opencode V2 agent-/skill-lasting verifisert. Separat live-kildekontroll kreves.
+**Verifisert 2026-12-09:** `opencode debug agents` lister prosjektagentene med `analysen-orchestrator` som default, og en avgrenset `opencode run --agent analysen-orchestrator` lastet `analysen-task-orchestration`-skillen via skill-verktøyet og svarte `SKILL_OK`. Kilde-switch: direkte BRREG-ruter gir 503 før adapterkall (`test_disabled_direct_register_routes_fail_before_network`) og lead-dispatch kaller aldri adapteren når kilden er av (`test_disabled_source_never_calls_adapter`); live 503 er også observert i AQ-044. Funn-seksjonen ligger først på detaljsiden og grupperes etter motstrid/kildestøtte/uavklart. CI (python, web, ui-smoke 390 px) grønn på pushet head; separat live-kildekontroll er dokumentert i `SOURCE_RUNTIME_AUDIT.md`.
 
 ### AQ-044 — Full funksjons- og kildeverifikasjon
 **Status:** DONE
@@ -377,18 +378,20 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 
 
 ### AQ-045 — Integrity og kildepolicy på alle innganger
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P0
 **Avhenger av:** AQ-043
 **Leveranse:** Opptak av kjente lead-typer og direkte BRREG-ruter respekterer source switches; inventory-refresh blokkeres ved deaktivert kilde; PDF-ekstraksjon nekter endret råmateriale. GUI skiller scope fra faktisk automatisert støtte.
-**Acceptance:** Nye regressjonstester for disabled upstream, opptak, manipulert PDF og DELETE-CORS; hele CI grønn. Ingen nye personkilder eller policy-utvidelser.
+**Acceptance:** Nye regresjonstester for disabled upstream, opptak, manipulert PDF og DELETE-CORS; hele CI grønn. Ingen nye personkilder eller policy-utvidelser.
+**Verifisert 2026-12-09:** Regresjoner beviser: deaktivert BRREG gir 503 på alle direkte ruter før nettverk (`test_disabled_direct_register_routes_fail_before_network`), deaktivert kilde når aldri adapteren ved lead-dispatch (`test_disabled_source_never_calls_adapter`), manipulert PDF-råsnapshot avvises før ekstraksjon (`test_pdf_process_tampered_snapshot_fails_before_extract`), og DELETE-CORS-preflight er 200 (`tests/test_runtime.py`). Rolle-inventory-jobben sjekker `named_source_enabled` før nedlasting. Opprettelsesskjemaet beskriver per modul hva som faktisk er automatisert. 35 tester i de berørte filene grønne; full suite og CI grønne. Ingen nye personkilder eller policyutvidelser.
 
 
 ### AQ-046 — Web-original og korrekt discovery-dekning
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P0
 **Leveranse:** Web-eksekutor lagrer hash-verifiserte originalbytes, ekstrahert tekst separat og faktisk hentetid. PDF går ikke gjennom HTML-ekstraksjon. SearXNG-discovery teller ikke som innhentet dokument. Ingen snippets blir evidens.
 **Acceptance:** Regression for derived-only/unverifiable response, raw-vs-derived bytes, discovery query classes/counts and existing NB bridge. Full CI required.
+**Verifisert 2026-12-09:** Web-eksekutoren lagrer originalbytes hash-verifisert og nekter tekst uten originalt snapshot (`test_web_fetch_refuses_text_without_original_snapshot`); PDF-grenen bruker dokumentbehandling, ikke HTML-ekstraksjon. SearXNG-discovery persisterer søk/metadata og query class, aldri dokument eller evidence (`test_discovery_completes_with_query_row_coverage_and_audit`, `test_discovery_respects_explicit_query_class`). NB→`web_document_fetch`-broen er dekket i `tests/integration/test_nb_media_pipeline.py`. 11 executor-tester og 14 NB-pipeline-tester grønne; live web-fetch er også kjørt (AQ-044). Full suite og CI grønne.
 
 
 ### AQ-047 — NB lokal crop-validering og rettighetskontroll
