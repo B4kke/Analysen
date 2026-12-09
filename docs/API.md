@@ -16,7 +16,7 @@ Implementert:
 - `POST /investigations/{id}/research/run` (202, legger én avgrenset worker-pass på kø)
 - `GET /investigations/{id}/events` (SSE; public pass status og worker-heartbeat)
 - `GET /investigations/{id}/export`
-- `DELETE /investigations/{id}` (204)
+- `DELETE /investigations/{id}` (204; 409 mens research er REQUESTED/ENQUEUED/RUNNING)
 
 Planlagt:
 - `POST /investigations/{id}/pause`

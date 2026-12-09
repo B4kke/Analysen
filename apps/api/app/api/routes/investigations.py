@@ -37,6 +37,7 @@ from apps.api.app.domain.scope import (
 from apps.api.app.repositories import investigations as repository
 from apps.api.app.repositories.brreg_ingest import persist_brreg_organization
 from apps.api.app.repositories.investigations import (
+    InvestigationBusy,
     InvestigationNotFound,
     create_investigation,
     delete_investigation,
@@ -414,6 +415,14 @@ async def delete_investigation_endpoint(investigation_id: UUID, session: Databas
         await delete_investigation(session, investigation_id)
     except InvestigationNotFound as exc:
         raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    except InvestigationBusy as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"A research pass is {exc.args[0].lower()}; "
+                "wait for it to finish before deleting"
+            ),
+        ) from exc
     await session.commit()
 
 

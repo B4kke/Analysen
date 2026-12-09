@@ -15,6 +15,7 @@ from apps.api.app.domain.models import (
     InvestigationRecord,
     Lead,
     ResearchPassState,
+    ResearchPassStatus,
 )
 from apps.api.app.domain.scope import InvestigationModuleRecord, ScopeModule, ScopeUpdate
 from apps.api.app.services.lead_gate import gate_lead
@@ -24,6 +25,10 @@ from apps.api.app.services.source_router import EXECUTOR_ROUTES, executor_source
 
 class InvestigationNotFound(LookupError):
     pass
+
+
+class InvestigationBusy(RuntimeError):
+    """A research pass is pending or running; destructive work must wait."""
 
 
 def _record(row) -> InvestigationRecord:
@@ -537,6 +542,16 @@ async def delete_investigation(session: AsyncSession, investigation_id: UUID) ->
     surviving audit row (investigation_id becomes NULL via ON DELETE SET NULL).
     """
     await get_investigation_record(session, investigation_id, for_update=True)
+    # A running pass commits per lead and holds no long transaction. Deleting
+    # the case underneath it makes its terminal audit insert fail on the
+    # foreign key, so refuse while a job is pending or running.
+    state = await get_research_state(session, investigation_id)
+    if state.status in {
+        ResearchPassStatus.REQUESTED,
+        ResearchPassStatus.ENQUEUED,
+        ResearchPassStatus.RUNNING,
+    }:
+        raise InvestigationBusy(state.status.value)
     await _audit(
         session,
         investigation_id,

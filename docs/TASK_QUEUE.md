@@ -470,11 +470,12 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 
 
 ### AQ-058 — DELETE av aktiv sak kolliderer med kjørende research-pass
-**Status:** READY
+**Status:** DONE
 **Prioritet:** P1
 **Avhenger av:** AQ-041
 **Leveranse:** `DELETE /investigations/{id}` skal avvises eksplisitt (eller kansellere jobben ryddig) mens research er REQUESTED/ENQUEUED/RUNNING; workerens terminale audit skal aldri feile på fremmednøkkel og brenne retries.
 **Acceptance:** Regresjonstest som sletter under aktivt pass; eksplisitt HTTP-status og audit; ingen forsvunnet sak med fortsatt kjørende jobb; full CI.
+**Verifisert 2026-12-09:** `delete_investigation` leser research-state under samme radlås og kaster `InvestigationBusy` for REQUESTED/ENQUEUED/RUNNING; ruten svarer 409 med eksplisitt årsak og sletter ingenting. Etter at passet er terminalt går sletting som før (204). 3 nye parametriserte regresjonstester (requested/enqueued/running) beviser 409, bevart sak, og 204 etter terminal audit; 9 lifecycle-tester grønne.
 
 
 ### AQ-059 — Tids-/itembudsjett for NB-media per lead

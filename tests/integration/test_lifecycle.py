@@ -5,6 +5,7 @@ snapshot keys and audit events. Deletion removes all cascade-owned data in one
 transaction and leaves a surviving audit trail row. Opt-in: TEST_DATABASE_URL.
 """
 
+import json
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -238,6 +239,66 @@ async def test_delete_unknown_investigation_returns_404(lifecycle_client) -> Non
     http, _created, _factory = lifecycle_client
     response = await http.delete(f"/api/v1/investigations/{uuid.uuid4()}")
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        ["RESEARCH_PASS_REQUESTED"],
+        ["RESEARCH_PASS_REQUESTED", "RESEARCH_PASS_ENQUEUED"],
+        ["RESEARCH_PASS_REQUESTED", "RESEARCH_PASS_ENQUEUED", "RESEARCH_PASS_STARTED"],
+    ],
+    ids=["requested", "enqueued", "running"],
+)
+async def test_delete_active_research_is_rejected(lifecycle_client, events) -> None:
+    """Deleting a case under a live pass must not orphan the worker's audit."""
+    http, created, factory = lifecycle_client
+    investigation_id = await _create_company(http, created, "Lifecycle Busy Probe AS")
+    job_id = uuid.uuid4()
+
+    async with factory() as session:
+        for event in events:
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO audit_log (investigation_id, event_type, actor, payload)
+                    VALUES (CAST(:id AS uuid), :event, 'local-operator',
+                            CAST(:payload AS jsonb))
+                    """
+                ),
+                {
+                    "id": investigation_id,
+                    "event": event,
+                    "payload": json.dumps({"job_id": str(job_id)}),
+                },
+            )
+        await session.commit()
+
+    rejected = await http.delete(f"/api/v1/investigations/{investigation_id}")
+    assert rejected.status_code == 409, rejected.text
+    assert "research pass" in rejected.json()["detail"].lower()
+
+    async with factory() as session:
+        assert (
+            await session.execute(
+                text("SELECT count(*) FROM investigations WHERE id = CAST(:id AS uuid)"),
+                {"id": investigation_id},
+            )
+        ).scalar_one() == 1
+        await session.execute(
+            text(
+                """
+                INSERT INTO audit_log (investigation_id, event_type, actor, payload)
+                VALUES (CAST(:id AS uuid), 'RESEARCH_PASS_COMPLETED', 'local-operator',
+                        CAST(:payload AS jsonb))
+                """
+            ),
+            {"id": investigation_id, "payload": json.dumps({"job_id": str(job_id)})},
+        )
+        await session.commit()
+
+    deleted = await http.delete(f"/api/v1/investigations/{investigation_id}")
+    assert deleted.status_code == 204, deleted.text
 
     export = await http.get(f"/api/v1/investigations/{uuid.uuid4()}/export")
     assert export.status_code == 404
