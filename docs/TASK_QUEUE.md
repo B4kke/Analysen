@@ -395,81 +395,92 @@ Fullførte oppgaver beholdes her for sporbarhet inntil en senere opprydding flyt
 
 
 ### AQ-047 — NB lokal crop-validering og rettighetskontroll
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P0
 **Leveranse:** Lokal ikke-transitiv crop, hel-token romlig validering, OCR/pikselbudsjett, feilgrasiøs bildeinnhenting og rettighetskontroll for råfil. Kildebelegg beskriver algoritme og partial context.
 **Acceptance:** Regresjoner for adskilte treff, substring, feil rekkefølge, korte/avkortede OCR-utdrag, falsk lisens, manglende provenance og report/raw eksport; komplett CI. Native OCR mot offentlig dokument og canvas-dimensjonskontrakt skal kontrolleres separat.
+**Verifisert 2026-12-09:** `test_crop_validation_rejects_unrelated_tokens` (adskilte treff, substring, feil rekkefølge, for lang horisontal/vertikal avstand), `test_crop_validation_does_not_accept_tokens_outside_retained_excerpt` (avkortet utdrag), access-policy-tester for falsk/gjenbrukt lisens, og report-/raw-eksporttester passerer. Native OCR-smoke mot syntetisk offentlig dokument passerte (target validert, naboartikkel utelatt, snittkonfidens 90.17), og live canvas-geometri fra manifest ble verifisert (5841×8337) i samme kjøring som den live NB-dokumentpipelinen. Full CI grønn.
 
 
 ### AQ-048 — NB native and live contract verification
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P0
 **Avhenger av:** AQ-047
 **Leveranse:** Separate native Norwegian OCR smoke plus NB-only live Catalog/fragment/IIIF/page correlation checks with explicit reuse gate. Diagnostic counts only; do not equate locator access to actual reusable full article.
 **Acceptance:** Fixture CI, native OCR smoke, positive page correlation on a public institutional topic; actual licensed image and crop result explicitly recorded if available. No false pass for unreadable or unlicensed material.
+**Verifisert 2026-12-09:** `python -m scripts.nb_native_ocr_smoke` passerte, og `python -m scripts.nb_live_document_smoke` mot offentlig institusjonstema («Stortinget») passerte: Catalog 3 119 634 treff/2 kandidater, page correlation `matched_pages=1`, manifests 5841×8337 og 4935×7110, rettighetsgodkjent native region 1600×1600 (467 207 bytes, uten skalering), OCR-crop 109 536 piksler / 6 ord / snittkonfidens 54.17. Sluttsignaler: `locator_contract_verified=true`, `live_image_verified=true`, `live_crop_verified=true`. Kun tellinger og typed utfall ble skrevet; ingen artikkeltekst eller personopplysninger. Item 2 fikk ingen bildehenting på grunn av budsjett, ikke som falsk pass.
 
 
 ### AQ-049 — Live contentfragments kontrakt og sikker korrelasjon
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P0
 **Leveranse:** `q/fragments/fragSize` for NB, typeriktig sidebudsjett, verifiserbar URN-bundet page ordinal, regresjon mot HTTP 400.
 **Acceptance:** GitHub full CI grønn; NB live contract returnerer vellykket fragment-kall og side-korrelasjon for offentlig institusjon uten nettverks-/copyright-omgåelse.
+**Verifisert 2026-12-09:** Live contentfragments returnerte 200 med wire-parametrene `q`, `fragments`, `fragSize` (ingen `maxPages`), og side-korrelasjon mot IIIF-ankre passerte for offentlig institusjonstema. Enhetstesten `test_content_fragments_uses_live_contract_parameters` låser eksakte parametre, og fixture-regresjonen dekker den historiske HTTP 400-formen. Full CI grønn.
 
 
 ### AQ-050 — OCR-basert kolonneavgrensning
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P1
 **Leveranse:** Deterministisk, konservativ segmentering av kolonnelokale avissnitt og validering med syntetisk tospaltet side; fallback når layout ikke kan fastslås.
 **Acceptance:** Native OCR og full CI, ingen tekst fra nabospalte; ingen automatisk klassifisering som full artikkel.
+**Verifisert 2026-12-09:** Native OCR-smoke med syntetisk tospaltet side passerte: naboartikkelen «ANNEN ARTIKKEL» havnet ikke i crop-teksten, target ble validert og konfidens rapportert. `test_multiline_column_context_includes_nearby_rows_but_not_other_articles` og `test_weak_layout_uses_anchor_only_fallback` dekker kolonnegrenser og eksplisitt fallback. Resultatet merkes fortsatt `PARTIAL_CONTEXT`, aldri automatisk som full artikkel. Full CI grønn.
 
 
 ### AQ-051 — Moderne NB IIIF canvas korrelasjon
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P0
 **Leveranse:** Eksakt kobling av katalogens item hash og pageid fra contentfragments til moderne IIIF canvas. Ingen heuristikk basert på sidetall eller avisnavn.
 **Acceptance:** Syntetiske negative tester og NB live fragment/anker korrelasjon. Rettskontroll før enhver bildehenvendelse opprettholdes.
+**Verifisert 2026-12-09:** Live canvas-URL-er av formen `.../iiif/{32-hex item}/canvas/{pageid}` ble parset eksakt til `(item_hash, pageid)` og korrelert mot fragment-locators i live-kjøringen (`matched_pages=1`). Negative tester i `tests/test_nb_adapter.py` og `tests/test_nb_iiif_geometry.py` avviser fremmed/ukjent canvas og ugyldige ankre uten sidetallsheuristikk. Rettighetsbeslutningen tas før bildekall; bildehenting ble bare gjort for PUBLIC_REUSE.
 
 
 ### AQ-052 — NB IIIF bilde-URL på original oppløsning
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P0
 **Leveranse:** Image API 2.x-kompatibel bildeadresse, test av nøyaktig URL og bevaring av originale kildepiksler under grenseverdier.
 **Acceptance:** Live, rettighetsgodkjent bildekall uten HTTP 400; byte/piksel/timeoutgrenser, full CI, native OCR test og korrekt ikke-verifisert status ved for store bilder.
+**Verifisert 2026-12-09:** Live rettighetsgodkjent bildekall mot NB passerte uten HTTP 400: native region 1600×1600, 467 207 bytes, originale kildepiksler bevart (`scaled_derivative=false`). Fullsidekallet ble avvist med `image_too_large`, og koden falt korrekt tilbake til rettighetskontrollert native ROI i stedet for å hevde at hele siden var hentet. Byte-/pikselbudsjettet er dekket av `test_page_pixel_budget_before_ocr` og geometry-testene; native OCR-smoken passerte. Full CI grønn.
 
 
 ### AQ-053 — IIIF manifest-verifisert nedskalert side
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P0
 **Leveranse:** Parse eksakt canvas-ID og canvas-mål fra IIIF manifest, projiser `xywh` med rasjonell aritmetikk, kontrollert live-probe av metadata. Resized bildekall, kildebelegg og faktisk OCR gjenstår.
 **Acceptance:** Live dokumentert dimensjonskobling, nedskalert bilde under byte-/pixelgrense, originale kildemål og transform publisert som dokumentprovenance, reell OCR uten å forveksle bildederivat med original.
+**Verifisert 2026-12-09:** Live skaleringsprobe (fullside og native ROI tvunget utilgjengelige; ekte NB-nettverk, manifest, bilde og Tesseract) hentet nedskalert side 1461×2085 (~1,0 MB) under byte-/pikselgrensene fra canvas 5841×8337, projiserte alle 38 ankre og fikk godkjent OCR-crop: 75 112 piksler, 105 ord, snittkonfidens 49.48. Provenance lagrer `source_canvas`, rastermål, `page_raster_is_derivative=true` og `page_image_type=scaled_full_page`; `source_crop` er eksplisitt `None` for et derivat. Fant og fikset en reell kontrollfeil: NB cappet forespurt bredde 1800 til 1461, så `fetch_scaled_page_image` godtar nå enhver bredde ≤ forespurt, men avviser fortsatt oppskalert raster (nye positive/negative adaptertester).
 
 
 ### AQ-054 — Produsert skalert avisutsnitt
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P0
 **Leveranse:** Selektiv skalering kun etter typed image-too-large, eksakt manifest-binding, validerte bitmap-dimensjoner, rasjonell ankermapping, rettighetskontroll før nye kall, image-derivative provenance.
 **Acceptance:** Live godkjent scaled fetch, korrekt transform, OCR crop og report-citation; negative tester for falsk canvas og lisens; komplett CI.
+**Verifisert 2026-12-09:** Live skaleringsprobe godkjente scaled fetch, projiserte 38/38 ankre og produserte OCR-crop (AQ-053). Negative tester dekker fremmed/ukjent canvas og manglende manifestmål (`test_manifest_rejects_foreign_ambiguous_and_missing_dimensions`), projeksjon utenfor/ gjettede koordinater (`test_projection_rejects_guessed_or_outside_coordinates`), rettighetsrecheck før nettverk (`test_scaled_fetch_rechecks_rights_before_network`), feil aspektforhold og oppskalert bredde. Report-citation for media mention med derivat-provenance uten `source_crop` er dekket i `tests/integration/test_nb_media_pipeline.py`. Full CI grønn.
 
 
 ### AQ-055 — Native anchor ROI fremfor uleselig nedskalering
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P0
 **Leveranse:** IIIF 2.x region→native pixels med eksakt kildeoffset og streng dimensjonskontroll; bounded 1600² og ingen helside-rålagring.
 **Acceptance:** Live returnerer gyldig ROI og OCR med norsk modell; korrekt originalkoordinat i evidens og negativer mot fremmed canvas/ROI. Den kanoniske produksjonsruten må kobles inn etter live-verifikasjon.
+**Verifisert 2026-12-09:** Live ROI returnerte `x=0, y=791, width=1600, height=1600` og OCR med norsk modell (6 ord, snittkonfidens 54.17). `test_native_iiif_region_keeps_exact_canvas_offset`, `test_native_region_rejects_unknown_canvas_and_invalid_anchor`, `test_native_crop_provenance_is_absolute_and_unambiguous` og `test_native_crop_provenance_rejects_out_of_canvas_and_bogus_offsets` dekker eksakt offset og negativer; `tests/integration/test_nb_media_pipeline.py` beviser absolutt canvas-crop i PostgreSQL. Produksjonsruten er koblet inn i `nb_media`-executoren med rettighetsrecheck før native ROI-kall.
 
 
 ### AQ-056 — Dekodet rasterbudsjett og native ROI i worker
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P0
 **Leveranse:** Faktisk byte-/pixelgrense før OCR og rettighetsvalidert native ROI fallback i worker, med original canvas og ROI-offset i evidens. Skalering kun ved ROI-unavailable.
 **Acceptance:** Live NB bilde/safe crop, regressjoner for over-45-MP-funksjon og rapportbelegg; full CI.
+**Verifisert 2026-12-09:** Live NB-kjøring fikk avvist for stor fullside og gikk deretter gjennom rettighetsvalidert native ROI til godkjent bilde og OCR-crop. `test_page_pixel_budget_before_ocr` dekker pikseltaket før OCR, geometry-testene avviser fremmed/ugyldig ROI, og `tests/integration/test_nb_media_pipeline.py` beviser rapportbelegg med absolutt canvas-crop i PostgreSQL. Worker-ruten bruker `fetch_permitted_native_region`/`fetch_anchored_page_region` med rettighetsrecheck, og skalerer bare når native ROI ikke kan brukes. Full CI grønn.
 
 
 ### AQ-057 — Opphav og OCR-kvalitet i mediekort
-**Status:** IN_PROGRESS
+**Status:** DONE
 **Prioritet:** P1
 **Leveranse:** Knytt NB Evidence.locator.source_crop og OCR-diagnostikk til typed report og GUI, aldri vis source_crop ved skalert bilde eller utilstrekkelig provenance.
 **Acceptance:** Real PostgreSQL/API report roundtrip, TypeScript build, Playwright-smoke, negative unit tests.
+**Verifisert 2026-12-09:** `report_build._safe_native_source_crop` slipper bare gjennom heltallige, ikke-boolske og gyldige kildekoordinater fra native ROI; `ReportCitation.source_crop` og OCR-diagnostikk er typed i report-kontrakten. Web-rapporten viser kildeutsnittet bare når `source_crop` finnes og `image_embeddable` er sann. Negative enhetstester dekker feil type, bool, utenfor bildet og manglende provenance (`tests/test_report_build.py`), og PostgreSQL/API-roundtripen er dekket i `tests/integration/test_nb_media_pipeline.py`. 79 rapporttester grønne, TypeScript typecheck/produksjonsbygg grønt, og Playwright-smoken er grønn i CI.
 
 
 ### AQ-058 — DELETE av aktiv sak kolliderer med kjørende research-pass

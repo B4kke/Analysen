@@ -680,8 +680,11 @@ class NBMediaClientAdapter:
             raise NBClientError("invalid_scaled_image", "Unexpected raster upscale")
         if abs(height * canvas.width - width * canvas.height) > canvas.width * 2:
             raise NBClientError("invalid_scaled_image", "Canvas aspect ratio mismatch")
-        if width != target_width:
-            raise NBClientError("invalid_scaled_image", "Unexpected resized raster width")
+        # The resolver may cap the requested width (observed live: 1800 ->
+        # 1461). Any width up to the request is usable for anchor projection;
+        # an upscaled raster is not.
+        if width > target_width:
+            raise NBClientError("invalid_scaled_image", "Resized raster wider than requested")
         return ScaledPage(raw, canvas, width, height)
 
     async def fetch_anchored_page_region(
