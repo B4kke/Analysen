@@ -491,15 +491,24 @@ Live NB returnerer `https://api.nb.no/catalog/v1/iiif/<32-hex item-id>/canvas/<e
 
 
 ### NB IIIF Image API-versjon
-Live bildenedlasting ved `/full/max/0/default.jpg` gav HTTP 400 (2026-12-01), etter at eksakt canvas-korrelasjon var verifisert. NBs IIIF 2.x-eksempler benytter `/full/full/0/default.jpg`. Vi bruker full oppløsning for å bevare IIIF `xywh`-koordinater, med eksisterende 32 MiB nettverksgrense, 45 MP bildepikselgrense og ingen autonedskalering. Dersom originalen overskrider grensene, markeres bilde/crop utilgjengelig fremfor å rekonstruere koordinater.
+Live bildenedlasting ved `/full/max/0/default.jpg` gav HTTP 400 (2026-12-01), etter at eksakt canvas-korrelasjon var verifisert. NBs IIIF 2.x-eksempler benytter `/full/full/0/default.jpg`. Full original forsøkes først. Hvis originalen avvises med `image_too_large`, kan verifisert native ROI eller skalert derivative brukes etter kontrakten i neste avsnitt; ellers gis crop/bilde utilgjengelig. Ingen koordinater rekonstrueres ved blind nedskalering.
 
 
 ### NB manifest for bevisbar koordinattransformasjon
-Full oppløsning via IIIF 2.x gav `image_too_large` i live-testen 2026-12-01 med 32 MiB-grense. Vi bruker ikke blind nedskalering. Nytt rent geometri-API `manifest_canvas_geometry` krever en *unik eksakt* katalog-ID + side-URN i IIIF Presentation manifest, med gyldige bredde-/høydemål. `project_anchors` bruker heltallsaritmetikk for konservativ, utad avrunding ved nedskalering. Manifest-shape testes nå i en begrenset live-kontrakt; nedskalert bildeflyt er **ikke koblet til produksjon** før canvas-dimensjonene er verifisert mot live-data.
+Full oppløsning via IIIF 2.x kan gi `image_too_large`. Vi bruker ikke blind nedskalering. `manifest_canvas_geometry` krever en *unik eksakt* katalog-ID + side-URN i IIIF Presentation manifest, med gyldige bredde-/høydemål. `project_anchors` bruker heltallsaritmetikk for konservativ, utad avrunding ved nedskalering. Skalert flyt er koblet til produksjon; kravene og verifiseringen er beskrevet i AQ-053/AQ-054.
 
 
 ### Manifest-bundet skalert IIIF-raster (AQ-053)
-Native full-size raster begrenses av 32 MiB. Kun når originalen avvises med `image_too_large` kan den kanoniske NB-adapteren etter ny rettighetskontroll hente **eksakt verifisert** canvas-geometri fra begrenset IIIF manifest (maks 4 MiB) og forsøke `/full/1800,/0/default.jpg` (IIIF 2.x). Den nedlastede rasteren må være nøyaktig 1800 px bred, ha korrekt aspect ratio og være under 32 MiB/45 MP. Originale `xywh` transformeres til raster med heltallsmatematikk. Sammenkoblet belegg registrerer både original canvas og skalert raster; `page_sha256` er hash av *nedlastet skalert raster*, ikke hash av stor urørt originalsiden. Rettighetsbegrenset innhold persisteres ikke. Live OCR verifikasjon er fremdeles et eget akseptansekrav.
+Native full-size raster begrenses av 32 MiB og 45 MP. Kun når originalen avvises med `image_too_large` kan den kanoniske NB-adapteren etter ny rettighetskontroll hente **eksakt verifisert** canvas-geometri fra begrenset IIIF manifest (maks 4 MiB). Dersom verifiserte in-kanvas-anchors finnes, forsøkes først native IIIF ROI. Hvis ikke, eller native ikke ga resultat, kan `/full/1800,/0/default.jpg` (IIIF 2.x) brukes. Flyten er:
+
+```text
+full original
+  -> native IIIF ROI (native piksler; ingen skalering)
+  -> scaled full-page derivative
+  -> crop utilgjengelig
+```
+
+For skalert fullpage kreves korrekt aspect ratio, output under 32 MiB/45 MP, ingen upscale, og `1 <= width <= requested_width`. NB kan cappe forespurt bredde, så output trenger ikke være nøyaktig 1800 px; eksempelvis er 1461 px for et server-cappet 5841×8337-canvas gyldig. `SCALED_PAGE_WIDTH=1800` er *forespurt maksbredde*, ikke kravet om returnert bredde. Originale `xywh` transformeres til raster med heltallsmatematikk. `page_image_type` skiller `native_iiif_region`, `scaled_full_page` og `original_full_page`; `page_raster_is_derivative` skiller original fra derivative. `source_crop` kreves kun for verifisert `native_iiif_region`, ikke for `scaled_full_page`. Sammenkoblet belegg registrerer original canvas, source/raster-koordinater og sha256. `page_sha256` er hash av nedlastet side/region/scaled-raster, ikke hash av stor urørt originalsiden; `crop_sha256` er hash av output-cropen; `raster_sha256` speiler `page_sha256`. Rettighetsbegrenset innhold persisteres ikke. Live OCR er verifisert separat i AQ-054; `scripts/nb_live_document_smoke.py` krever faktisk crop OCR. `unvalidated` er ikke ekvivalent med dokumentert artikkel.
 
 Live-test `scripts/nb_live_document_smoke.py` skiller nå native bilde, skalert derivat, validerte kildepunkter og faktisk crop OCR. Kan returnere `unvalidated` for korrekt transformert men ikke OCR-verifisert tekst; status er ikke ekvivalent med dokumentert artikkel.
 

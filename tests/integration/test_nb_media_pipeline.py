@@ -1377,3 +1377,132 @@ async def test_native_roi_evidence_links_absolute_canvas_crop_in_postgres(
         assert row["structured_value"]["source_crop"] == source_crop
         assert source_crop["x"] + source_crop["w"] <= 1600
         assert source_crop["y"] + source_crop["h"] <= 1200
+
+
+async def test_nb_media_transient_page_fetch_error_fails_lead(nb_pipeline_client) -> None:
+    """A source outage is not silently represented as a merely missing crop."""
+    http, created, factory = nb_pipeline_client
+    investigation_id = await _create_company(http, created, name="Page Source Probe AS")
+    lead_id = await _admit_lead(http, investigation_id, query="Page Source Probe AS")
+    lead = await _lead_from_row(factory, investigation_id, lead_id)
+
+    class _PageFetchErrorClient(_FailingDhlabClient):
+        async def fetch_page_image(self, page_urn: str) -> bytes:
+            raise NBClientError("transport_error", "source unavailable")
+
+    async with factory() as session:
+        status = await execute_nb_media_lead(
+            session,
+            uuid.UUID(investigation_id),
+            uuid.UUID(lead_id),
+            lead,
+            client=_PageFetchErrorClient(issue_count=1),
+            access_decider=_canonical_item_decider,
+        )
+        await session.commit()
+
+    assert status == "FAILED"
+    async with factory() as session:
+        blocked_reason = await session.scalar(
+            text("SELECT blocked_reason FROM leads WHERE id = CAST(:id AS uuid)"),
+            {"id": lead_id},
+        )
+    assert blocked_reason == "source_error:NBClientError"
+
+
+async def test_nb_media_hard_timeout_cancels_in_flight_work(
+    nb_pipeline_client, monkeypatch
+) -> None:
+    """A hanging upstream call cannot exceed the lead's hard wall clock."""
+    import asyncio
+
+    from apps.api.app.services.executors import nb_media as nb_media_module
+
+    monkeypatch.setattr(nb_media_module, "NB_LEAD_TIME_BUDGET_SECONDS", 0.01)
+    http, created, factory = nb_pipeline_client
+    investigation_id = await _create_company(http, created, name="Hard Timeout Probe AS")
+    lead_id = await _admit_lead(http, investigation_id, query="Hard Timeout Probe AS")
+    lead = await _lead_from_row(factory, investigation_id, lead_id)
+
+    class _SlowClient(_FailingDhlabClient):
+        async def dhlab_conc(
+            self, urns: list[str], query: str, *, window: int = 10, limit: int = 5
+        ) -> list[Any]:
+            await asyncio.sleep(5)
+            return []
+
+    async with factory() as session:
+        status = await execute_nb_media_lead(
+            session,
+            uuid.UUID(investigation_id),
+            uuid.UUID(lead_id),
+            lead,
+            client=_SlowClient(issue_count=1),
+            access_decider=_canonical_item_decider,
+        )
+        await session.commit()
+
+    assert status == "FAILED"
+    async with factory() as session:
+        lead_row = await session.scalar(
+            text("SELECT blocked_reason FROM leads WHERE id = CAST(:id AS uuid)"),
+            {"id": lead_id},
+        )
+        audit = await session.scalar(
+            text(
+                """
+                SELECT payload FROM audit_log
+                WHERE investigation_id = CAST(:id AS uuid)
+                  AND event_type = 'LEAD_EXECUTED'
+                ORDER BY id DESC LIMIT 1
+                """
+            ),
+            {"id": investigation_id},
+        )
+    assert lead_row == "time_budget_reached"
+    assert audit["stop_reason"] == "time_budget_reached"
+    assert audit["hard_timeout"] is True
+
+
+async def test_nb_media_oversized_native_and_scaled_failure_is_not_hidden(
+    nb_pipeline_client,
+) -> None:
+    """A failing verified fallback is not relabelled as merely no matching crop."""
+    http, created, factory = nb_pipeline_client
+    investigation_id = await _create_company(http, created, name="Fallback Source Probe AS")
+    lead_id = await _admit_lead(http, investigation_id, query="Fallback Source Probe AS")
+    lead = await _lead_from_row(factory, investigation_id, lead_id)
+
+    class _FallbackFailureClient(_FailingDhlabClient):
+        async def iiif_search(self, item_id: str, query: str) -> list[Any]:
+            return [SimpleNamespace(page_urn=f"{item_id}_PAGE", xywh="xywh=1,1,1,1")]
+
+        async def fetch_page_image(self, page_urn: str) -> bytes:
+            raise NBClientError("image_too_large", "native page exceeds budget")
+
+        async def fetch_anchored_page_region(
+            self, item_id: str, page_urn: str, anchors: list[str]
+        ) -> Any:
+            raise NBClientError("transport_error", "native region unavailable")
+
+        async def fetch_scaled_page_image(self, item_id: str, page_urn: str) -> Any:
+            raise NBClientError("invalid_scaled_image", "scaled derivative unavailable")
+
+    async with factory() as session:
+        status = await execute_nb_media_lead(
+            session,
+            uuid.UUID(investigation_id),
+            uuid.UUID(lead_id),
+            lead,
+            client=_FallbackFailureClient(issue_count=1),
+            access_decider=_canonical_item_decider,
+        )
+        await session.commit()
+
+    assert status == "FAILED"
+    async with factory() as session:
+        blocked_reason = await session.scalar(
+            text("SELECT blocked_reason FROM leads WHERE id = CAST(:id AS uuid)"),
+            {"id": lead_id},
+        )
+    assert blocked_reason == "source_error:NBClientError"

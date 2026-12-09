@@ -31,6 +31,10 @@ class InvestigationBusy(RuntimeError):
     """A research pass is pending or running; destructive work must wait."""
 
 
+class ResearchPassNotRecoverable(RuntimeError):
+    """No active research-pass job exists that can explicitly be recovered."""
+
+
 def _record(row) -> InvestigationRecord:
     values = dict(row)
     values["target"] = values.pop("target_input")
@@ -531,6 +535,39 @@ async def export_investigation(session: AsyncSession, investigation_id: UUID) ->
         "audit_log": [dict(row) for row in audit_rows],
         "exported_at": datetime.now(UTC).isoformat(),
     }
+
+
+async def recover_research_pass(
+    session: AsyncSession, investigation_id: UUID, *, error_code: str = "operator_recovered"
+) -> UUID:
+    """Explicitly terminate one stuck job as FAILED; never infer success.
+
+    The caller must have established that the worker/crashed process is stopped.
+    The job id is preserved and append-only history is retained. Only currently
+    active jobs can be recovered; terminal jobs are never rewritten.
+    """
+    await get_investigation_record(session, investigation_id, for_update=True)
+    current = await get_research_state(session, investigation_id)
+    active_statuses = {
+        ResearchPassStatus.REQUESTED,
+        ResearchPassStatus.ENQUEUED,
+        ResearchPassStatus.RUNNING,
+    }
+    if current.status not in active_statuses or current.job_id is None:
+        raise ResearchPassNotRecoverable(current.status.value)
+    job_id = current.job_id
+    await _audit(
+        session,
+        investigation_id,
+        "RESEARCH_PASS_FAILED",
+        {
+            "job_id": str(job_id),
+            "error_code": error_code,
+            "prior_status": current.status.value,
+            "recovery": "operator_recovered",
+        },
+    )
+    return job_id
 
 
 async def delete_investigation(session: AsyncSession, investigation_id: UUID) -> None:

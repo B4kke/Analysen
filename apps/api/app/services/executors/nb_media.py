@@ -82,8 +82,8 @@ MAX_ORIGINAL_URL_BRIDGES = 5
 MAX_ISSUES_PER_QUERY = 25
 MAX_PAGES_PER_ISSUE = 5
 MAX_DUPLICATE_SKIPS = 25
-# Wall-clock ceiling for one NB lead. Checked between issues, so the worst case
-# is this budget plus one bounded upstream call.
+# Hard wall-clock ceiling for one NB lead. `execute_nb_media_lead` cancels
+# in-flight work; the per-issue check can end earlier with partial output.
 NB_LEAD_TIME_BUDGET_SECONDS = 120.0
 # Stop calling a failing DH-lab after this many consecutive errors instead of
 # paying one timeout per remaining issue. Skipped issues are reported, never
@@ -409,19 +409,63 @@ def _query_class(raw: Any) -> QueryClass:
 
 
 async def _fail(
-    session: AsyncSession, investigation_id: UUID, lead_id: UUID, reason: str
+    session: AsyncSession,
+    investigation_id: UUID,
+    lead_id: UUID,
+    reason: str,
+    *,
+    extra: dict[str, Any] | None = None,
 ) -> str:
     await repository.set_lead_status(session, investigation_id, lead_id, "FAILED", reason)
-    await repository._audit(
-        session,
-        investigation_id,
-        "LEAD_EXECUTED",
-        {"lead_id": str(lead_id), "status": "FAILED", "reason": reason},
-    )
+    payload = {"lead_id": str(lead_id), "status": "FAILED", "reason": reason, **(extra or {})}
+    await repository._audit(session, investigation_id, "LEAD_EXECUTED", payload)
     return "FAILED"
 
 
 async def execute_nb_media_lead(
+    session: AsyncSession,
+    investigation_id: UUID,
+    lead_id: UUID,
+    lead: Lead,
+    client: NBMediaClient | None = None,
+    persist_fn: Any | None = None,
+    access_decider: Any | None = None,
+    page_ocr_fn: PageOcrFn | None = None,
+    crop_ocr_fn: PageOcrFn | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> str:
+    """Execute one admitted PENDING lead under a hard wall-clock ceiling.
+
+    Cancellation rolls back this lead's session changes; raw-store bytes already
+    written are immutable content-addressed artifacts, never evidence. CPU work
+    in an OCR thread may finish after cancellation, but cannot emit claims.
+    """
+    try:
+        async with asyncio.timeout(NB_LEAD_TIME_BUDGET_SECONDS):
+            return await _execute_nb_media_lead_impl(
+                session,
+                investigation_id,
+                lead_id,
+                lead,
+                client=client,
+                persist_fn=persist_fn,
+                access_decider=access_decider,
+                page_ocr_fn=page_ocr_fn,
+                crop_ocr_fn=crop_ocr_fn,
+                clock=clock,
+            )
+    except TimeoutError:
+        await session.rollback()
+        return await _fail(
+            session,
+            investigation_id,
+            lead_id,
+            "time_budget_reached",
+            extra={"stop_reason": "time_budget_reached", "hard_timeout": True},
+        )
+
+
+async def _execute_nb_media_lead_impl(
     session: AsyncSession,
     investigation_id: UUID,
     lead_id: UUID,
@@ -726,44 +770,61 @@ async def execute_nb_media_lead(
                     image_bytes = b""
                 except Exception as exc:
                     image_bytes = b""
+                    image_too_large = getattr(exc, "code", None) == "image_too_large"
                     # An oversized native raster may be replaced only by a
                     # manifest-verified derivative; unknown failures do not
                     # authorize a second network request.
-                    if (
-                        getattr(exc, "code", None) == "image_too_large"
-                        and isinstance(item_id, str)
-                    ):
-                        if page_anchors:
-                            try:
-                                region = await fetch_permitted_native_region(
-                                    resolved_client, verdict, item_id,
-                                    str(page_urn), page_anchors,
-                                )
-                                image_bytes = region.raw_bytes
-                                canvas_size = (
-                                    region.canvas.width, region.canvas.height
-                                )
-                                native_region = (
-                                    region.source_x, region.source_y,
-                                    region.raster_width, region.raster_height,
-                                )
-                            except Exception:
-                                image_bytes = b""
+                    if image_too_large:
+                        scaled_attempted = False
+                        scaled_error_type: str | None = None
+                        if isinstance(item_id, str):
+                            if page_anchors:
+                                try:
+                                    region = await fetch_permitted_native_region(
+                                        resolved_client, verdict, item_id,
+                                        str(page_urn), page_anchors,
+                                    )
+                                    image_bytes = region.raw_bytes
+                                    canvas_size = (
+                                        region.canvas.width, region.canvas.height
+                                    )
+                                    native_region = (
+                                        region.source_x, region.source_y,
+                                        region.raster_width, region.raster_height,
+                                    )
+                                except Exception:
+                                    image_bytes = b""
+                            if not image_bytes:
+                                scaled_attempted = True
+                                try:
+                                    derivative = await fetch_permitted_scaled_image(
+                                        resolved_client, verdict, item_id,
+                                        str(page_urn),
+                                    )
+                                    image_bytes = derivative.raw_bytes
+                                    canvas_size = (
+                                        derivative.canvas.width,
+                                        derivative.canvas.height,
+                                    )
+                                except Exception as scaled_exc:
+                                    image_bytes = b""
+                                    scaled_error_type = type(scaled_exc).__name__
                         if not image_bytes:
-                            try:
-                                derivative = await fetch_permitted_scaled_image(
-                                    resolved_client, verdict, item_id,
-                                    str(page_urn),
+                            if scaled_attempted and scaled_error_type:
+                                return await _fail(
+                                    session,
+                                    investigation_id,
+                                    lead_id,
+                                    f"source_error:{scaled_error_type}",
                                 )
-                                image_bytes = derivative.raw_bytes
-                                canvas_size = (
-                                    derivative.canvas.width,
-                                    derivative.canvas.height,
-                                )
-                            except Exception:
-                                image_bytes = b""
-                    if not image_bytes:
-                        crop_skipped += 1
+                            crop_skipped += 1
+                    else:
+                        return await _fail(
+                            session,
+                            investigation_id,
+                            lead_id,
+                            f"source_error:{type(exc).__name__}",
+                        )
                 if isinstance(image_bytes, (bytes, bytearray)) and bytes(image_bytes):
                     # PUBLIC_VIEW_ONLY may be fetched for an in-memory, rights-gated
                     # derived crop but the full page is not retained unless the

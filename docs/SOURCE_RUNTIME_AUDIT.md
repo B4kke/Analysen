@@ -47,7 +47,7 @@ personopplysninger er samlet inn eller skrevet i loggen.
 | Web-fetch-executor | API+worker E2E mot `https://www.brreg.no/` | Lead `COMPLETED`; 1 dokument, provider `web_direct`, 0 claims (etter design) | Uten Trafilatura/Crawl4AI/Playwright (bare dev-lock) feiler ekstraksjonen og leadet blir `FAILED/source_error:FetchFailed`; originalbytes lagres likevel hash-verifisert først. Full ekstraksjonswaterfall er kun verifisert i research-imaget |
 | PDF-executor | Integrasjonstester med fixtures | Passert i CI | Ikke live-verifisert lokalt: PyMuPDF/pdfplumber/Tesseract er ikke i dev-lock |
 | NB Catalog-adapter | Adapter-smoke | Passert: 3 119 634 treff, 2 kandidater | Kun katalogmetadata |
-| NB media-executor | Indirekte under WEB_MEDIA-pass | Catalog/contentfragments/contentsearch svarte 200 | DH-lab `/conc` svarte 500 gjentatt; passen ble svært lang per katalogtreff. Egen NB live-workflow er autoritativ og grønn |
+| NB media-executor | Indirekte under WEB_MEDIA-pass | Catalog/contentfragments/contentsearch svarte 200 | DH-lab `/conc` svarte 500 gjentatt i snapshoten; denne PR-en legger til 120 s hard lead timeout og circuit breaker etter 3 påfølgende DH-lab-feil. Egen NB live-workflow er autoritativ og grønn på PR HEAD |
 | Kilde-switch av | API startet med `brreg_entities`/`national_library_no` deaktivert i midlertidig config | HTTP 503 `Source disabled: brreg_entities` uten upstream-kall; WEB_MEDIA-passet gjorde ingen NB-kall med NB av | Config avviser deaktivert kilde uten dokumentert `reason` |
 | SSE/jobbliveness | Live-strøm under ekte worker-pass | `status` → `heartbeat` (`fresh`) ×2 → `status COMPLETED` → `end` | Manglende/feil heartbeat terminaliserer aldri; reconnect og fremmed kursor er dekket av tester |
 | Rapport/eksport | Live API på fullført BRREG-sak | `report.json` 200 (8 funn), `report.html` 200, `export` 200, raw 200 | Ingen |
@@ -55,9 +55,12 @@ personopplysninger er samlet inn eller skrevet i loggen.
 | Full testsuite | `pytest -q` med ekte PostgreSQL/Redis | 687 passed, 4 skipped | 4 skips er runtime-avhengige |
 | Porter | Ruff, mypy (90 filer), Next.js typecheck + produksjonsbygg | Alle grønne | Ingen |
 
-Nye funn fra verifiseringen (egne kø-items, ikke fikset her):
-- `DELETE` av en sak mens et research-pass kjører returnerer 204, men workerens avsluttende audit-insert feiler på FK og jobben ender med retry-utmattelse (AQ-058).
-- Et WEB_MEDIA-pass på virksomhet starter NB-seed, og ett NB-lead kan holde passet i mange minutter fordi hvert katalogtreff venter på DH-lab-timeout (AQ-059).
+Oppfølging i denne PR-en (verifisert på HEAD):
+- `DELETE` av en sak med research `REQUESTED`/`ENQUEUED`/`RUNNING` gir `409`, ikke `204`; workerens avsluttende audit kan ikke feile på FK. Etter terminal audit kan saken slettes (AQ-058).
+- WEB_MEDIA/NB-leads har `NB_LEAD_TIME_BUDGET_SECONDS=120`, hard `asyncio.timeout`, circuit breaker etter 3 påfølgende DH-lab-feil, og `concordance_skipped_count`; resterende items hoppes over med eksplisitt coverage (AQ-059).
+- Aktiv sak som står stale etter hard krasj kan eksplisitt avsluttes med `POST /investigations/{id}/research/recover` når workeren er sikkert stoppet. Recovery markerer samme `job_id` `FAILED` med `error_code=operator_recovered`; den infererer aldri `COMPLETED`, killer ingen prosess og sletter ikke historikk. `DELETE`, rerun og SSE kan deretter fortsette.
+
+Gjenstående funn:
 - Minimal HTML (for eksempel example.com) gir tom ekstrahert tekst selv når HTTP er 200; web-fetch-executoren feiler da korrekt lukket i stedet for å hevde suksess.
 
 Ikke hevdet verifisert: eksterne tilgangsstyrte kilder, full PDF/OCR-kjede i research-imaget, NIM-modellkall, full personresearch eller bulkimport.

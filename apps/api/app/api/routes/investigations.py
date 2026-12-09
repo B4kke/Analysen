@@ -39,6 +39,7 @@ from apps.api.app.repositories.brreg_ingest import persist_brreg_organization
 from apps.api.app.repositories.investigations import (
     InvestigationBusy,
     InvestigationNotFound,
+    ResearchPassNotRecoverable,
     create_investigation,
     delete_investigation,
     export_investigation,
@@ -572,6 +573,30 @@ async def create_verification_lead_endpoint(
         raise HTTPException(status_code=404, detail="Investigation not found") from exc
     await session.commit()
     return {"lead_id": str(lead_id), "status": lead_status}
+
+
+@router.post("/{investigation_id}/research/recover", status_code=status.HTTP_200_OK)
+async def recover_research_endpoint(investigation_id: UUID, session: DatabaseSession) -> dict:
+    """Explicitly mark one stuck job FAILED; caller must stop its worker first.
+
+    Recovery neither kills a process nor infers successful completion. It only
+    appends a terminal event for the currently active job under the case lock.
+    """
+    try:
+        job_id = await repository.recover_research_pass(session, investigation_id)
+    except InvestigationNotFound as exc:
+        raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    except ResearchPassNotRecoverable as exc:
+        raise HTTPException(
+            status_code=409, detail=f"Research pass is not recoverable: {exc.args[0]}"
+        ) from exc
+    await session.commit()
+    return {
+        "investigation_id": str(investigation_id),
+        "status": "FAILED",
+        "job_id": str(job_id),
+        "reason": "operator_recovered",
+    }
 
 
 @router.post("/{investigation_id}/research/run", status_code=status.HTTP_202_ACCEPTED)

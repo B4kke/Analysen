@@ -390,6 +390,38 @@ export default function InvestigationPage() {
     }
   }
 
+  async function recoverResearchPass() {
+    if (!isActive || inflight) return;
+    if (!window.confirm(
+      "Sikker på at workeren/crashed prosessen er stoppet? Aktiv jobb markeres FAILED; ingen prosess avsluttes automatisk.",
+    )) return;
+
+    setInflight(true);
+    setRunStatus("");
+    setRunOk(false);
+    try {
+      const response = await fetch(`${API_BASE}/api/v1/investigations/${id}/research/recover`, {
+        method: "POST",
+      });
+      const payload = await response.json().catch(() => null);
+      if (currentId.current !== id) return;
+      if (!response.ok) {
+        throw new Error(formatApiDetail(payload?.detail) || "Kunne ikke gjenopprette research-jobben.");
+      }
+      setRunOk(true);
+      setRunStatus("Aktiv jobb er eksplisitt markert FAILED. Terminal recovery er lagret; ingen resultat er påstått.");
+    } catch (caught) {
+      if (currentId.current === id) {
+        setRunStatus(caught instanceof Error ? caught.message : "Noe gikk galt.");
+      }
+    } finally {
+      if (currentId.current === id) {
+        setInflight(false);
+        void loadInvestigation();
+      }
+    }
+  }
+
   if (error && !investigation) {
     return (
       <main className="detail-shell">
@@ -530,6 +562,11 @@ export default function InvestigationPage() {
           <button className="secondary-button" onClick={() => void loadInvestigation()}>
             Oppdater nå
           </button>
+          {isActive && (
+            <button type="button" className="secondary-button" onClick={() => void recoverResearchPass()} disabled={inflight}>
+              Marker stuck jobb som FAILED
+            </button>
+          )}
           {isActive && <span className="auto-refresh-note">Oppdateres automatisk hvert 2,5 sekund</span>}
         </div>
 
