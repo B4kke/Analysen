@@ -35,6 +35,10 @@ class ResearchPassNotRecoverable(RuntimeError):
     """No active research-pass job exists that can explicitly be recovered."""
 
 
+class ResearchPassJobChanged(RuntimeError):
+    """The active job changed after the operator confirmed recovery."""
+
+
 def _record(row) -> InvestigationRecord:
     values = dict(row)
     values["target"] = values.pop("target_input")
@@ -538,13 +542,21 @@ async def export_investigation(session: AsyncSession, investigation_id: UUID) ->
 
 
 async def recover_research_pass(
-    session: AsyncSession, investigation_id: UUID, *, error_code: str = "operator_recovered"
+    session: AsyncSession,
+    investigation_id: UUID,
+    expected_job_id: UUID,
+    *,
+    error_code: str = "operator_recovered",
 ) -> UUID:
     """Explicitly terminate one stuck job as FAILED; never infer success.
 
-    The caller must have established that the worker/crashed process is stopped.
-    The job id is preserved and append-only history is retained. Only currently
-    active jobs can be recovered; terminal jobs are never rewritten.
+    The caller must have established that the worker/crashed process is stopped
+    and must name the job it confirmed. The expected job id is compared with
+    the current job under the case lock: if the confirmed job already ended
+    and a newer job started, recovery refuses (ResearchPassJobChanged) instead
+    of terminating the new job. The job id is preserved and append-only
+    history is retained. Only currently active jobs can be recovered; terminal
+    jobs are never rewritten.
     """
     await get_investigation_record(session, investigation_id, for_update=True)
     current = await get_research_state(session, investigation_id)
@@ -555,6 +567,10 @@ async def recover_research_pass(
     }
     if current.status not in active_statuses or current.job_id is None:
         raise ResearchPassNotRecoverable(current.status.value)
+    if current.job_id != expected_job_id:
+        raise ResearchPassJobChanged(
+            f"expected {expected_job_id}, current {current.job_id}"
+        )
     job_id = current.job_id
     await _audit(
         session,

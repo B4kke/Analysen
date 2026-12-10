@@ -309,7 +309,11 @@ export default function InvestigationPage() {
     setLiveStream({ connection: "connecting", heartbeatAt: null, heartbeatStatus: null });
 
     const setConnection = (connection: LiveStream["connection"]) => {
-      if (!closed) setLiveStream((previous) => ({ ...previous, connection }));
+      if (closed) return;
+      // A heartbeat recorded on a previous connection expires with that
+      // connection. Until the (re)connected stream delivers a fresh
+      // heartbeat event, polling is the authority for heartbeat status.
+      setLiveStream({ connection, heartbeatAt: null, heartbeatStatus: null });
     };
     source.onopen = () => setConnection("open");
     // EventSource reconnects on its own. A dropped stream is never a terminal
@@ -392,6 +396,14 @@ export default function InvestigationPage() {
 
   async function recoverResearchPass() {
     if (!isActive || inflight) return;
+    // Bind recovery to the job the operator confirms. If that job ends and a
+    // newer one starts before the request lands, the server refuses (409)
+    // instead of terminating the new job.
+    const expectedJobId = researchJobId;
+    if (!expectedJobId) {
+      setRunStatus("Ingen aktiv jobb å gjenopprette.");
+      return;
+    }
     if (!window.confirm(
       "Sikker på at workeren/crashed prosessen er stoppet? Aktiv jobb markeres FAILED; ingen prosess avsluttes automatisk.",
     )) return;
@@ -402,6 +414,8 @@ export default function InvestigationPage() {
     try {
       const response = await fetch(`${API_BASE}/api/v1/investigations/${id}/research/recover`, {
         method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ job_id: expectedJobId }),
       });
       const payload = await response.json().catch(() => null);
       if (currentId.current !== id) return;
@@ -443,8 +457,15 @@ export default function InvestigationPage() {
   const isActive = activeStatuses.includes(research.status);
   // Stream data is only a fresher view of the same public checkpoint; stored
   // status remains authoritative and is never inferred from stream liveness.
-  const heartbeatStatus = liveStream.heartbeatStatus ?? research.heartbeat_status;
-  const heartbeatAt = liveStream.heartbeatAt ?? research.heartbeat_at;
+  // The stream heartbeat only counts while the stream is actually open:
+  // after a drop, the polled detail (research.*) is the authority again.
+  const streamIsLive = liveStream.connection === "open";
+  const heartbeatStatus = streamIsLive
+    ? liveStream.heartbeatStatus ?? research.heartbeat_status
+    : research.heartbeat_status;
+  const heartbeatAt = streamIsLive
+    ? liveStream.heartbeatAt ?? research.heartbeat_at
+    : research.heartbeat_at;
   const heartbeatFresh = !stale && heartbeatStatus === "fresh";
   const heartbeatMessage = stale
     ? "Kan ikke bekrefte worker-status: API-data er foreldet."

@@ -339,7 +339,10 @@ async def test_stuck_research_can_be_explicitly_recovered_then_deleted(
             )
         await session.commit()
 
-    recovered = await http.post(f"/api/v1/investigations/{investigation_id}/research/recover")
+    recovered = await http.post(
+        f"/api/v1/investigations/{investigation_id}/research/recover",
+        json={"job_id": str(job_id)},
+    )
     assert recovered.status_code == 200, recovered.text
     assert recovered.json() == {
         "investigation_id": investigation_id,
@@ -393,6 +396,79 @@ async def test_recover_research_rejects_terminal_job_without_rewriting_history(
             )
         await session.commit()
 
-    rejected = await http.post(f"/api/v1/investigations/{investigation_id}/research/recover")
+    rejected = await http.post(
+        f"/api/v1/investigations/{investigation_id}/research/recover",
+        json={"job_id": str(job_id)},
+    )
     assert rejected.status_code == 409
     assert "not recoverable" in rejected.json()["detail"]
+
+
+async def test_recover_rejects_job_confirmed_before_a_newer_job_started(
+    lifecycle_client,
+) -> None:
+    """Confirming stuck job A must not terminate newer job B.
+
+    A ends and B starts before the recovery request lands; the server
+    compares the confirmed job id under the case lock, refuses with 409 and
+    leaves B active. Recovery naming B then works.
+    """
+    http, created, factory = lifecycle_client
+    investigation_id = await _create_company(http, created, "Lifecycle Recovery Race AS")
+    confirmed_job = uuid.uuid4()
+    newer_job = uuid.uuid4()
+
+    async with factory() as session:
+        for event, job in [
+            ("RESEARCH_PASS_REQUESTED", confirmed_job),
+            ("RESEARCH_PASS_COMPLETED", confirmed_job),
+            ("RESEARCH_PASS_REQUESTED", newer_job),
+        ]:
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO audit_log (investigation_id, event_type, actor, payload)
+                    VALUES (CAST(:id AS uuid), :event, 'local-operator',
+                            CAST(:payload AS jsonb))
+                    """
+                ),
+                {
+                    "id": investigation_id,
+                    "event": event,
+                    "payload": json.dumps({"job_id": str(job)}),
+                },
+            )
+        await session.commit()
+
+    rejected = await http.post(
+        f"/api/v1/investigations/{investigation_id}/research/recover",
+        json={"job_id": str(confirmed_job)},
+    )
+    assert rejected.status_code == 409, rejected.text
+    assert "changed" in rejected.json()["detail"]
+
+    detail = await http.get(f"/api/v1/investigations/{investigation_id}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["research"]["status"] == "REQUESTED"
+    assert detail.json()["research"]["job_id"] == str(newer_job)
+
+    async with factory() as session:
+        failed_for_newer = await session.scalar(
+            text(
+                """
+                SELECT count(*) FROM audit_log
+                WHERE investigation_id = CAST(:id AS uuid)
+                  AND event_type = 'RESEARCH_PASS_FAILED'
+                  AND payload->>'job_id' = :job
+                """
+            ),
+            {"id": investigation_id, "job": str(newer_job)},
+        )
+    assert failed_for_newer == 0
+
+    recovered = await http.post(
+        f"/api/v1/investigations/{investigation_id}/research/recover",
+        json={"job_id": str(newer_job)},
+    )
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["job_id"] == str(newer_job)

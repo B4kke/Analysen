@@ -119,3 +119,5 @@ Kort, append-only oversikt over fullførte milepæler. Dette er ikke en ny TODO-
 - 2026-12-01 — Integrasjonstest på ekte isolert PostgreSQL for native IIIF ROI: originalanker, rasteranker, original canvas, ROI-offset og absolutt source_crop sammenlignes mellom Document/Evidence og strukturerte bevisverdier.
 
 - 2026-12-01 — ReportDocument / Next.js: eksakte originalcanvas-koordinater og OCR-diagnostikk fra NB evidence locator til mediekort, typesikre valgfrie felt, streng inputvalidering og ingen data fra ikke-NB belegg. PostgreSQL- og unit-regresjoner.
+
+- 2026-12-10 — Frank-reviewfunn på PR #4 rettet: (1) SSE-hjerteslag fra en droppet strøm utløper nå med forbindelsen og polling er fasit til ny heartbeat kommer (nettleserdekning i smoke: ferskt SSE-livstegn → brudd → polling stale); (2) snapshot-transaksjonen på detaljruten avsluttes før Redis-hjerteslagsoppslaget i stedet for å holde PG-forbindelsen under venting; (3) `POST /research/recover` krever nå bekreftet `job_id` i body og sammenligner under sakslåsen — jobb som er byttet ut siden bekreftelse gir 409 og nyere jobb forblir aktiv (integrasjonsregresjon A→B). Kontrakt oppdatert i docs/API.md.

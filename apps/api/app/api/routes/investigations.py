@@ -19,6 +19,7 @@ from apps.api.app.domain.models import (
     InvestigationRecord,
     Lead,
     ResearchPassState,
+    ResearchRecoverRequest,
     ResolutionReview,
     TargetType,
     VerificationLeadRequest,
@@ -39,6 +40,7 @@ from apps.api.app.repositories.brreg_ingest import persist_brreg_organization
 from apps.api.app.repositories.investigations import (
     InvestigationBusy,
     InvestigationNotFound,
+    ResearchPassJobChanged,
     ResearchPassNotRecoverable,
     create_investigation,
     delete_investigation,
@@ -99,10 +101,14 @@ async def get_investigation_endpoint(
     await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
     try:
         detail = await get_investigation(session, parsed_id)
-        await populate_heartbeat(parsed_id, detail.research)
-        return detail
     except InvestigationNotFound as exc:
         raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    # The detail is fully materialized, so the snapshot transaction can end
+    # here. The Redis heartbeat lookup below may wait (up to its timeout) and
+    # must not hold the read-only PostgreSQL transaction/connection open.
+    await session.rollback()
+    await populate_heartbeat(parsed_id, detail.research)
+    return detail
 
 
 @router.get("/{investigation_id}/events")
@@ -576,16 +582,27 @@ async def create_verification_lead_endpoint(
 
 
 @router.post("/{investigation_id}/research/recover", status_code=status.HTTP_200_OK)
-async def recover_research_endpoint(investigation_id: UUID, session: DatabaseSession) -> dict:
+async def recover_research_endpoint(
+    investigation_id: UUID, request: ResearchRecoverRequest, session: DatabaseSession
+) -> dict:
     """Explicitly mark one stuck job FAILED; caller must stop its worker first.
 
     Recovery neither kills a process nor infers successful completion. It only
-    appends a terminal event for the currently active job under the case lock.
+    appends a terminal event for the job the operator confirmed (`job_id` in
+    the request must still be the current job under the case lock; a job that
+    changed since confirmation yields 409 and is left untouched).
     """
     try:
-        job_id = await repository.recover_research_pass(session, investigation_id)
+        job_id = await repository.recover_research_pass(
+            session, investigation_id, request.job_id
+        )
     except InvestigationNotFound as exc:
         raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    except ResearchPassJobChanged as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Research pass job changed since confirmation; reload before recovering",
+        ) from exc
     except ResearchPassNotRecoverable as exc:
         raise HTTPException(
             status_code=409, detail=f"Research pass is not recoverable: {exc.args[0]}"

@@ -144,6 +144,16 @@ class ResearchPassState(BaseModel):
     legacy_activity: bool = False
 
 
+class ResearchRecoverRequest(BaseModel):
+    """Operator-confirmed job to recover.
+
+    The server compares this id with the current job under the case lock, so
+    recovery can never terminate a newer job the operator did not confirm.
+    """
+
+    job_id: UUID
+
+
 class InvestigationLeadRecord(BaseModel):
     id: UUID
     lead_type: str
