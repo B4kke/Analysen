@@ -131,6 +131,11 @@ async def run(include_searxng: bool) -> list[dict[str, Any]]:
         except httpx.HTTPStatusError as exc:
             result = {"status": "failed", "http_status": exc.response.status_code}
             if exc.response.status_code == 429:
+                # Rate limiting is environmental (shared runner IPs), not a
+                # contract failure: report it distinctly, never retry around
+                # it, and let it warn instead of failing the smoke. Data
+                # contract failures (other statuses, parse errors) still fail.
+                result["status"] = "rate_limited"
                 result["error_type"] = "rate_limited"
                 retry_after = exc.response.headers.get("Retry-After")
                 if retry_after is not None:
@@ -156,6 +161,11 @@ async def run(include_searxng: bool) -> list[dict[str, Any]]:
     return results
 
 
+def report_exit_code(results: list[dict[str, Any]]) -> int:
+    """Only genuine probe failures fail the smoke; rate_limited warns."""
+    return int(any(row["status"] == "failed" for row in results))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--searxng", action="store_true")
@@ -170,7 +180,13 @@ def main() -> int:
     print(report)
     if args.output:
         args.output.write_text(report + "\n", encoding="utf-8")
-    return int(any(row["status"] == "failed" for row in results))
+    for row in results:
+        if row["status"] == "rate_limited":
+            print(
+                f"::warning title=source-smoke rate-limited::Probe {row['source']} "
+                "returned HTTP 429; live contract not verified this run."
+            )
+    return report_exit_code(results)
 
 
 if __name__ == "__main__":
