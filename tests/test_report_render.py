@@ -229,6 +229,22 @@ def test_pdf_deterministic_across_renders() -> None:
     assert render_report_pdf(_full_doc()) == render_report_pdf(_full_doc())
 
 
+def test_empty_pdf_timestamps_are_distinct_and_deterministic() -> None:
+    base = _empty_doc()
+    first_generated_at = base.generated_at.replace(minute=1)
+    second_generated_at = base.generated_at.replace(minute=2)
+    first_doc = base.model_copy(update={"generated_at": first_generated_at})
+    second_doc = base.model_copy(update={"generated_at": second_generated_at})
+
+    first_pdf = render_report_pdf(first_doc)
+    second_pdf = render_report_pdf(second_doc)
+
+    assert first_generated_at.isoformat() in _pdf_text_content(first_pdf)
+    assert second_generated_at.isoformat() in _pdf_text_content(second_pdf)
+    assert first_pdf != second_pdf
+    assert render_report_pdf(first_doc) == first_pdf
+    assert render_report_pdf(second_doc) == second_pdf
+
 def test_pdf_handles_empty_document_and_long_strings() -> None:
     doc = _empty_doc()
     doc.target_name = "x" * 5000

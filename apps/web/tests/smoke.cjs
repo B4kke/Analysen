@@ -120,12 +120,74 @@ async function createThroughForm(page, type, name, purpose, extra = {}) {
         started_at: now,
       },
     };
+    let pollingBody = runningBody;
     await page.route(`${api}/api/v1/investigations/${companyId}`, (route) =>
-      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(runningBody) }),
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(pollingBody) }),
     );
+    // Deterministic EventSource stub: the page's own SSE handling runs for
+    // real, but the test controls open/heartbeat/error explicitly.
+    await page.addInitScript(() => {
+      window.__analysenEventSources = [];
+      class StubEventSource {
+        static CONNECTING = 0;
+        static OPEN = 1;
+        static CLOSED = 2;
+        constructor(url) {
+          this.url = url;
+          this.readyState = 0;
+          this.listeners = {};
+          window.__analysenEventSources.push(this);
+        }
+        addEventListener(name, fn) {
+          (this.listeners[name] ||= []).push(fn);
+        }
+        removeEventListener(name, fn) {
+          this.listeners[name] = (this.listeners[name] || []).filter((candidate) => candidate !== fn);
+        }
+        close() {
+          this.readyState = 2;
+        }
+        emit(name, data) {
+          for (const fn of this.listeners[name] || []) fn({ data: JSON.stringify(data) });
+        }
+        open() {
+          this.readyState = 1;
+          if (this.onopen) this.onopen();
+        }
+        fail() {
+          this.readyState = 0;
+          if (this.onerror) this.onerror();
+        }
+      }
+      window.EventSource = StubEventSource;
+    });
     await page.reload();
     await page.getByRole("heading", { name: "Research kjører", exact: true }).waitFor();
     assert.match(await page.locator("main").innerText(), /Worker har startet/);
+    await page.waitForFunction(() => window.__analysenEventSources?.length > 0);
+    await page.evaluate((jobId) => {
+      const source = window.__analysenEventSources.at(-1);
+      source.open();
+      source.emit("heartbeat", {
+        job_id: jobId,
+        heartbeat_at: new Date().toISOString(),
+        heartbeat_status: "fresh",
+      });
+    }, runningBody.research.job_id);
+    await page.getByText("Nylig livstegn fra worker.").waitFor();
+    // Stream breaks; polling now reports a stale heartbeat. The old SSE
+    // "fresh" must expire instead of overriding the polled state.
+    pollingBody = {
+      ...runningBody,
+      research: {
+        ...runningBody.research,
+        heartbeat_status: "stale",
+        heartbeat_at: "2026-01-01T00:00:00Z",
+      },
+    };
+    await page.evaluate(() => window.__analysenEventSources.at(-1).fail());
+    await page.getByText(/Ingen ferske livstegn/).waitFor();
+    assert.doesNotMatch(await page.locator("main").innerText(), /Nylig livstegn fra worker/);
     await page.unroute(`${api}/api/v1/investigations/${companyId}`);
 
     const personId = await createThroughForm(
@@ -168,6 +230,8 @@ async function createThroughForm(page, type, name, purpose, extra = {}) {
     );
     const mainText = await page.locator("main").innerText();
     assert.match(mainText, /RESEARCHSTATUS/);
+    assert.match(mainText, /Etterretningsoversikt/);
+    assert.match(mainText, /Uavklarte funn og spor/i);
     assert.match(mainText, /Research-passet er fullført/);
     assert.match(mainText, /Worker startet/);
     await page.getByText("FORLØP").waitFor();

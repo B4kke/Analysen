@@ -509,6 +509,129 @@ async def test_nb_media_policy_blocks_restricted_item(nb_pipeline_client) -> Non
     assert all(row["text_availability"] != "FULL" for row in rows)
 
 
+class _FailingDhlabClient:
+    """Many permitted issues whose DH-lab calls always fail."""
+
+    def __init__(self, issue_count: int = 8) -> None:
+        self.dhlab_calls = 0
+        self.issues = [
+            NBIssueCandidate(
+                item_id=f"{PERMITTED_ITEM_ID}_{index}",
+                publication="Hadeland",
+                issued_at="2020-12-23",
+                issue_urn=f"URN:NBN:no-nb_digavis_hadeland_20201223_{index:04d}",
+                source_url=f"https://api.nb.no/catalog/v1/items/{PERMITTED_ITEM_ID}_{index}",
+                access={
+                    "accessAllowedFrom": "EVERYWHERE",
+                    "viewability": "ALL",
+                    "isPublicDomain": True,
+                },
+                rank=index,
+            )
+            for index in range(issue_count)
+        ]
+
+    async def catalog_search(self, query: str) -> NBCatalogResult:
+        return NBCatalogResult(raw_text=json.dumps({"total": len(self.issues)}), issues=self.issues)
+
+    async def content_fragments(self, item_id: str, query: str) -> list[Any]:
+        return [NBPageLocator(item_id=item_id, page_urn=f"{item_id}_PAGE", page_number=1)]
+
+    async def iiif_search(self, item_id: str, query: str) -> list[Any]:
+        return []
+
+    async def dhlab_conc(
+        self, urns: list[str], query: str, *, window: int = 10, limit: int = 5
+    ) -> list[Any]:
+        self.dhlab_calls += 1
+        raise RuntimeError("dhlab unavailable")
+
+    async def fetch_page_image(self, page_urn: str) -> bytes:
+        return b"fake-permitted-page-image-bytes"
+
+
+async def test_nb_media_stops_calling_failing_dhlab(nb_pipeline_client) -> None:
+    """A broken DH-lab is tried a bounded number of times, then reported skipped."""
+    http, created, factory = nb_pipeline_client
+    investigation_id = await _create_company(http, created, name="Breaker Probe AS")
+    lead_id = await _admit_lead(http, investigation_id, query="Breaker Probe AS")
+    lead = await _lead_from_row(factory, investigation_id, lead_id)
+
+    fake = _FailingDhlabClient()
+    async with factory() as session:
+        status = await execute_nb_media_lead(
+            session,
+            uuid.UUID(investigation_id),
+            uuid.UUID(lead_id),
+            lead,
+            client=fake,
+            access_decider=_canonical_item_decider,
+        )
+        await session.commit()
+
+    assert status == "COMPLETED"
+    # Three consecutive failures open the breaker; the remaining five issues
+    # are skipped instead of paying one timeout each.
+    assert fake.dhlab_calls == 3
+
+    async with factory() as session:
+        coverage = await session.scalar(
+            text(
+                "SELECT coverage FROM investigation_modules "
+                "WHERE investigation_id = CAST(:id AS uuid) AND module = 'BUSINESS_ROLES'"
+            ),
+            {"id": investigation_id},
+        )
+        audit = await session.scalar(
+            text(
+                "SELECT payload FROM audit_log WHERE investigation_id = CAST(:id AS uuid) "
+                "AND event_type = 'LEAD_EXECUTED' ORDER BY id DESC LIMIT 1"
+            ),
+            {"id": investigation_id},
+        )
+
+    assert coverage["concordance_error_count"] == 3
+    assert coverage["concordance_skipped_count"] == 5
+    assert audit["concordance_skipped"] == 5
+
+
+async def test_nb_media_stops_at_time_budget(nb_pipeline_client, monkeypatch) -> None:
+    """The wall-clock budget ends the issue loop and is reported, not hidden."""
+    from apps.api.app.services.executors import nb_media as nb_media_module
+
+    monkeypatch.setattr(nb_media_module, "NB_LEAD_TIME_BUDGET_SECONDS", 15.0)
+    http, created, factory = nb_pipeline_client
+    investigation_id = await _create_company(http, created, name="Budget Probe AS")
+    lead_id = await _admit_lead(http, investigation_id, query="Budget Probe AS")
+    lead = await _lead_from_row(factory, investigation_id, lead_id)
+
+    fake = _FailingDhlabClient()
+    ticks = iter(range(0, 10_000, 10))
+    async with factory() as session:
+        status = await execute_nb_media_lead(
+            session,
+            uuid.UUID(investigation_id),
+            uuid.UUID(lead_id),
+            lead,
+            client=fake,
+            access_decider=_canonical_item_decider,
+            clock=lambda: next(ticks),
+        )
+        await session.commit()
+
+    assert status == "COMPLETED"
+    assert fake.dhlab_calls == 1
+    async with factory() as session:
+        audit = await session.scalar(
+            text(
+                "SELECT payload FROM audit_log WHERE investigation_id = CAST(:id AS uuid) "
+                "AND event_type = 'LEAD_EXECUTED' ORDER BY id DESC LIMIT 1"
+            ),
+            {"id": investigation_id},
+        )
+    assert audit["stop_reason"] == "time_budget_reached"
+
+
 async def test_adapter_fetch_page_image_contract(monkeypatch) -> None:
     """fetch_page_image returns image bytes and fails typed, never bypassing
     access control or reading past the bounded size."""
@@ -526,6 +649,9 @@ async def test_adapter_fetch_page_image_contract(monkeypatch) -> None:
         return NBMediaClientAdapter(client), client
 
     async def image_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith(
+            f"/{PERMITTED_PAGE_URN}/full/full/0/default.jpg"
+        ), "NB IIIF 2.x image size URL must not regress to unsupported /max/"
         return httpx.Response(
             200, headers={"content-type": "image/jpeg"}, content=b"\xff\xd8\xff\xe0jpeg"
         )
@@ -739,6 +865,8 @@ async def test_permitted_crop_links_mention_evidence_and_report_citation(
     assert citation.url == f"https://api.nb.no/catalog/v1/items/{PERMITTED_ITEM_ID}"
     assert citation.excerpt is not None and "Maylen" in citation.excerpt
     assert citation.sha256 is not None
+    assert citation.source_crop is None  # Full-size test page, no native-ROI origin.
+    assert citation.ocr_confidence == 95.0
 
     image_response = await http.get(
         f"/api/v1/investigations/{investigation_id}/media/image/{document_id}"
@@ -748,6 +876,10 @@ async def test_permitted_crop_links_mention_evidence_and_report_citation(
     assert image_response.headers["content-disposition"] == "inline"
     assert image_response.headers["x-content-type-options"] == "nosniff"
     assert hashlib.sha256(image_response.content).hexdigest() == citation.sha256
+    raw_url = f"/api/v1/investigations/{investigation_id}/evidence/{evidence_id}/raw"
+    permitted_raw = await http.get(raw_url)
+    assert permitted_raw.status_code == 200
+    assert permitted_raw.content == image_response.content
 
     html_response = await http.get(
         f"/api/v1/investigations/{investigation_id}/report.html"
@@ -783,6 +915,7 @@ async def test_permitted_crop_links_mention_evidence_and_report_citation(
         f"/api/v1/investigations/{investigation_id}/media/image/{document_id}"
     )
     assert provenance_denied.status_code == 404
+    assert (await http.get(raw_url)).status_code == 404
 
     async with factory() as session:
         await session.execute(
@@ -802,6 +935,7 @@ async def test_permitted_crop_links_mention_evidence_and_report_citation(
         f"/api/v1/investigations/{investigation_id}/media/image/{document_id}"
     )
     assert policy_denied.status_code == 404
+    assert (await http.get(raw_url)).status_code == 404
 
     bare = [m for m in document.media_mentions if m.page_urn == RESTRICTED_PAGE_URN]
     assert len(bare) == 1
@@ -929,17 +1063,12 @@ async def test_original_url_bridge_completes_through_safe_fetcher(
     only the fetch transport faked; scope/trigger/provenance gates are real.
     """
     from apps.api.app.services.url_canonicalization import FetchResult
+    from tests.web_result_fixture import web_result_fixture
 
     async def fake_fetch(url: str) -> FetchResult:
         assert url == "https://nettavis.test/artikkel/1"
-        return FetchResult(
-            url=url,
-            final_url=url,
-            content="<html><body>Nettavis artikkeltekst</body></html>",
-            content_type="text/html",
-            status_code=200,
-            metadata={},
-            error=None,
+        return web_result_fixture(
+            url, b"<html><body>Nettavis artikkeltekst</body></html>", "Nettavis artikkeltekst"
         )
 
     http, created, factory = nb_pipeline_client
@@ -1162,3 +1291,218 @@ async def test_media_identity_match_bridges_to_verified_claim(nb_pipeline_client
     assert stored_state == "MATCH"
     assert stored_claim["predicate"] == "media_mention"
     assert stored_claim["status"] == "SUPPORTED"
+
+
+
+async def test_native_roi_evidence_links_absolute_canvas_crop_in_postgres(
+    nb_pipeline_client,
+) -> None:
+    """Native IIIF ROI source coordinates survive real Document/Evidence writes."""
+    import io
+
+    from PIL import Image
+
+    from apps.api.app.services.executors import nb_media as executor
+    from apps.api.app.services.executors.nb_media import NBAccessVerdict
+    from apps.api.app.services.nb_article_extract import NBOcrWord
+
+    http, created, factory = nb_pipeline_client
+    case_id = await _create_company(http, created, name="Syntetisk kildeprovenance AS")
+    buffer = io.BytesIO()
+    Image.new("RGB", (400, 300), color="white").save(buffer, format="PNG")
+
+    def page_ocr(_raw: bytes) -> list[NBOcrWord]:
+        return [
+            NBOcrWord(text="Sol", x=100, y=40, w=40, h=18, confidence=95.0),
+            NBOcrWord(text="plan", x=180, y=40, w=70, h=18, confidence=95.0),
+        ]
+
+    def crop_ocr(_raw: bytes) -> list[NBOcrWord]:
+        return [
+            NBOcrWord(text="Sol", x=5, y=5, w=40, h=18, confidence=95.0),
+            NBOcrWord(text="plan", x=85, y=5, w=70, h=18, confidence=95.0),
+        ]
+
+    async with factory() as session:
+        document_id, excerpt, evidence_id = await executor._extract_and_persist_crop(
+            session, uuid.UUID(case_id),
+            item_id=PERMITTED_ITEM_ID,
+            issue_urn="URN:NBN:synthetic",
+            page_urn=PERMITTED_PAGE_URN,
+            page_number=1,
+            publication="Syntetisk",
+            issued_at="1881-04-04",
+            source_url=f"https://api.nb.no/catalog/v1/items/{PERMITTED_ITEM_ID}",
+            query="Sol plan",
+            anchors=["xywh=400,240,120,20"],
+            page_bytes=buffer.getvalue(),
+            verdict=NBAccessVerdict(
+                access_class="PUBLIC_REUSE",
+                license_code="CC0",
+                allow_page_fetch=True,
+                allow_derived_crop=True,
+                allow_report_embed=True,
+            ),
+            upstream_license=None,
+            canvas_size=(1600, 1200),
+            native_region=(300, 200, 400, 300),
+            page_ocr_fn=page_ocr,
+            crop_ocr_fn=crop_ocr,
+        )
+        assert document_id is not None and evidence_id is not None
+        assert excerpt and "Sol" in excerpt
+        await session.commit()
+
+    async with factory() as session:
+        row = (
+            await session.execute(
+                text("SELECT locator, structured_value FROM evidence WHERE id = :id"),
+                {"id": evidence_id},
+            )
+        ).mappings().one()
+        locator = row["locator"]
+        assert locator["xywh"] == ["xywh=400,240,120,20"]
+        assert locator["raster_anchor"] == "xywh=100,40,120,20"
+        assert locator["page_image_type"] == "native_iiif_region"
+        assert locator["source_canvas"] == {"width": 1600, "height": 1200}
+        assert locator["native_region_origin"] == {"x": 300, "y": 200}
+        crop = locator["crop"]
+        source_crop = locator["source_crop"]
+        assert source_crop == {
+            "x": crop["x"] + 300,
+            "y": crop["y"] + 200,
+            "w": crop["w"],
+            "h": crop["h"],
+        }
+        assert row["structured_value"]["source_crop"] == source_crop
+        assert source_crop["x"] + source_crop["w"] <= 1600
+        assert source_crop["y"] + source_crop["h"] <= 1200
+
+
+async def test_nb_media_transient_page_fetch_error_fails_lead(nb_pipeline_client) -> None:
+    """A source outage is not silently represented as a merely missing crop."""
+    http, created, factory = nb_pipeline_client
+    investigation_id = await _create_company(http, created, name="Page Source Probe AS")
+    lead_id = await _admit_lead(http, investigation_id, query="Page Source Probe AS")
+    lead = await _lead_from_row(factory, investigation_id, lead_id)
+
+    class _PageFetchErrorClient(_FailingDhlabClient):
+        async def fetch_page_image(self, page_urn: str) -> bytes:
+            raise NBClientError("transport_error", "source unavailable")
+
+    async with factory() as session:
+        status = await execute_nb_media_lead(
+            session,
+            uuid.UUID(investigation_id),
+            uuid.UUID(lead_id),
+            lead,
+            client=_PageFetchErrorClient(issue_count=1),
+            access_decider=_canonical_item_decider,
+        )
+        await session.commit()
+
+    assert status == "FAILED"
+    async with factory() as session:
+        blocked_reason = await session.scalar(
+            text("SELECT blocked_reason FROM leads WHERE id = CAST(:id AS uuid)"),
+            {"id": lead_id},
+        )
+    assert blocked_reason == "source_error:NBClientError"
+
+
+async def test_nb_media_hard_timeout_cancels_in_flight_work(
+    nb_pipeline_client, monkeypatch
+) -> None:
+    """A hanging upstream call cannot exceed the lead's hard wall clock."""
+    import asyncio
+
+    from apps.api.app.services.executors import nb_media as nb_media_module
+
+    monkeypatch.setattr(nb_media_module, "NB_LEAD_TIME_BUDGET_SECONDS", 0.01)
+    http, created, factory = nb_pipeline_client
+    investigation_id = await _create_company(http, created, name="Hard Timeout Probe AS")
+    lead_id = await _admit_lead(http, investigation_id, query="Hard Timeout Probe AS")
+    lead = await _lead_from_row(factory, investigation_id, lead_id)
+
+    class _SlowClient(_FailingDhlabClient):
+        async def dhlab_conc(
+            self, urns: list[str], query: str, *, window: int = 10, limit: int = 5
+        ) -> list[Any]:
+            await asyncio.sleep(5)
+            return []
+
+    async with factory() as session:
+        status = await execute_nb_media_lead(
+            session,
+            uuid.UUID(investigation_id),
+            uuid.UUID(lead_id),
+            lead,
+            client=_SlowClient(issue_count=1),
+            access_decider=_canonical_item_decider,
+        )
+        await session.commit()
+
+    assert status == "FAILED"
+    async with factory() as session:
+        lead_row = await session.scalar(
+            text("SELECT blocked_reason FROM leads WHERE id = CAST(:id AS uuid)"),
+            {"id": lead_id},
+        )
+        audit = await session.scalar(
+            text(
+                """
+                SELECT payload FROM audit_log
+                WHERE investigation_id = CAST(:id AS uuid)
+                  AND event_type = 'LEAD_EXECUTED'
+                ORDER BY id DESC LIMIT 1
+                """
+            ),
+            {"id": investigation_id},
+        )
+    assert lead_row == "time_budget_reached"
+    assert audit["stop_reason"] == "time_budget_reached"
+    assert audit["hard_timeout"] is True
+
+
+async def test_nb_media_oversized_native_and_scaled_failure_is_not_hidden(
+    nb_pipeline_client,
+) -> None:
+    """A failing verified fallback is not relabelled as merely no matching crop."""
+    http, created, factory = nb_pipeline_client
+    investigation_id = await _create_company(http, created, name="Fallback Source Probe AS")
+    lead_id = await _admit_lead(http, investigation_id, query="Fallback Source Probe AS")
+    lead = await _lead_from_row(factory, investigation_id, lead_id)
+
+    class _FallbackFailureClient(_FailingDhlabClient):
+        async def iiif_search(self, item_id: str, query: str) -> list[Any]:
+            return [SimpleNamespace(page_urn=f"{item_id}_PAGE", xywh="xywh=1,1,1,1")]
+
+        async def fetch_page_image(self, page_urn: str) -> bytes:
+            raise NBClientError("image_too_large", "native page exceeds budget")
+
+        async def fetch_anchored_page_region(
+            self, item_id: str, page_urn: str, anchors: list[str]
+        ) -> Any:
+            raise NBClientError("transport_error", "native region unavailable")
+
+        async def fetch_scaled_page_image(self, item_id: str, page_urn: str) -> Any:
+            raise NBClientError("invalid_scaled_image", "scaled derivative unavailable")
+
+    async with factory() as session:
+        status = await execute_nb_media_lead(
+            session,
+            uuid.UUID(investigation_id),
+            uuid.UUID(lead_id),
+            lead,
+            client=_FallbackFailureClient(issue_count=1),
+            access_decider=_canonical_item_decider,
+        )
+        await session.commit()
+
+    assert status == "FAILED"
+    async with factory() as session:
+        blocked_reason = await session.scalar(
+            text("SELECT blocked_reason FROM leads WHERE id = CAST(:id AS uuid)"),
+            {"id": lead_id},
+        )
+    assert blocked_reason == "source_error:NBClientError"

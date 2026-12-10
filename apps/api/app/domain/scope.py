@@ -110,6 +110,7 @@ class Coverage(BaseModel):
     content_fragment_error_count: int = Field(default=0, ge=0)
     iiif_error_count: int = Field(default=0, ge=0)
     concordance_error_count: int = Field(default=0, ge=0)
+    concordance_skipped_count: int = Field(default=0, ge=0)
     crop_unavailable_count: int = Field(default=0, ge=0)
     identity_match_count: int = Field(default=0, ge=0)
     identity_probable_count: int = Field(default=0, ge=0)

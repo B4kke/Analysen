@@ -4,13 +4,13 @@ from uuid import UUID, uuid4
 
 import httpx
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.app.core.config import get_settings
-from apps.api.app.core.database import get_db_session
+from apps.api.app.core.database import get_db_session, get_session_factory
 from apps.api.app.domain.identifiers import InvalidOrganizationNumber, normalize_orgnr
 from apps.api.app.domain.models import (
     BrregIngestResult,
@@ -18,6 +18,8 @@ from apps.api.app.domain.models import (
     InvestigationDetail,
     InvestigationRecord,
     Lead,
+    ResearchPassState,
+    ResearchRecoverRequest,
     ResolutionReview,
     TargetType,
     VerificationLeadRequest,
@@ -36,13 +38,17 @@ from apps.api.app.domain.scope import (
 from apps.api.app.repositories import investigations as repository
 from apps.api.app.repositories.brreg_ingest import persist_brreg_organization
 from apps.api.app.repositories.investigations import (
+    InvestigationBusy,
     InvestigationNotFound,
+    ResearchPassJobChanged,
+    ResearchPassNotRecoverable,
     create_investigation,
     delete_investigation,
     export_investigation,
     get_investigation,
     get_investigation_record,
     get_modules,
+    get_research_state,
     propose_lead,
     update_scope,
 )
@@ -50,6 +56,8 @@ from apps.api.app.services.brreg_normalization import normalize_brreg_organizati
 from apps.api.app.services.lead_executor import execute_lead
 from apps.api.app.services.raw_store import RawSnapshotUnavailable, load_raw_bytes
 from apps.api.app.services.report_sections import report_sections
+from apps.api.app.services.research_events import research_event_stream
+from apps.api.app.services.research_heartbeat import populate_heartbeat
 from apps.api.app.services.scope_gate import check_research_scope
 from apps.api.app.sources.brreg import BrregAdapter
 
@@ -92,9 +100,59 @@ async def get_investigation_endpoint(
     # from one snapshot so terminal status cannot hide newly committed findings.
     await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
     try:
-        return await get_investigation(session, parsed_id)
+        detail = await get_investigation(session, parsed_id)
     except InvestigationNotFound as exc:
         raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    # The detail is fully materialized, so the snapshot transaction can end
+    # here. The Redis heartbeat lookup below may wait (up to its timeout) and
+    # must not hold the read-only PostgreSQL transaction/connection open.
+    await session.rollback()
+    await populate_heartbeat(parsed_id, detail.research)
+    return detail
+
+
+@router.get("/{investigation_id}/events")
+async def research_events_endpoint(
+    investigation_id: str,
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+    last_event_id_query: Annotated[str | None, Query(alias="last_event_id")] = None,
+) -> StreamingResponse:
+    """SSE stream of public pass status and worker heartbeat.
+
+    Polling of the detail route remains the authority for terminal state; a
+    dropped or reconnected stream never marks a job complete.
+    """
+    try:
+        parsed_id = UUID(investigation_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid investigation id") from exc
+
+    factory = get_session_factory()
+    async with factory() as session:
+        try:
+            await get_investigation_record(session, parsed_id)
+        except InvestigationNotFound as exc:
+            raise HTTPException(status_code=404, detail="Investigation not found") from exc
+
+    async def load_state() -> ResearchPassState | None:
+        async with factory() as session:
+            try:
+                return await get_research_state(session, parsed_id)
+            except InvestigationNotFound:
+                return None
+
+    return StreamingResponse(
+        research_event_stream(
+            parsed_id,
+            state_loader=load_state,
+            last_event_id=last_event_id_query or last_event_id,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/{investigation_id}/evidence/{evidence_id}/raw")
@@ -116,6 +174,23 @@ async def raw_evidence_endpoint(
         FROM evidence e JOIN documents d ON d.id = e.document_id
         JOIN investigation_documents link ON link.document_id = d.id
         WHERE e.id = :evidence_id AND link.investigation_id = :investigation_id
+          AND (
+            (
+              e.locator_type <> 'nb_article_crop'
+              AND NOT (d.source_id = 'nb_catalog' AND d.mime_type LIKE 'image/%')
+              AND NOT EXISTS (
+                  SELECT 1 FROM media_mentions any_mention
+                  WHERE any_mention.image_document_id = d.id
+              )
+            )
+            OR EXISTS (
+                SELECT 1 FROM media_mentions mention
+                WHERE mention.investigation_id = :investigation_id
+                  AND mention.evidence_id = e.id
+                  AND mention.image_document_id = d.id
+                  AND mention.image_embeddable IS TRUE
+            )
+          )
     """),
                 {"evidence_id": evidence_id, "investigation_id": investigation_id},
             )
@@ -347,6 +422,14 @@ async def delete_investigation_endpoint(investigation_id: UUID, session: Databas
         await delete_investigation(session, investigation_id)
     except InvestigationNotFound as exc:
         raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    except InvestigationBusy as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"A research pass is {exc.args[0].lower()}; "
+                "wait for it to finish before deleting"
+            ),
+        ) from exc
     await session.commit()
 
 
@@ -365,6 +448,7 @@ async def execute_lead_endpoint(
         from apps.api.app.services.document_fetcher import DocumentFetcher
         from apps.api.app.services.lead_executor import ExecutorTools
         from apps.api.app.services.pdf_extraction import extract_pdf_document
+        from apps.api.app.services.raw_store import store_raw_snapshot
         from apps.api.app.sources.national_library import (
             NationalLibraryClient,
             NBMediaClientAdapter,
@@ -378,7 +462,9 @@ async def execute_lead_endpoint(
         ):
             settings = get_settings()
             searxng = SearxngAdapter(settings.searxng_base_url, http_client)
-            nb_client = NBMediaClientAdapter(NationalLibraryClient())
+            nb_client = NBMediaClientAdapter(
+                NationalLibraryClient(), raw_sink=store_raw_snapshot
+            )
             try:
                 tools = ExecutorTools(
                     brreg_fetch=adapter.fetch,
@@ -493,6 +579,41 @@ async def create_verification_lead_endpoint(
         raise HTTPException(status_code=404, detail="Investigation not found") from exc
     await session.commit()
     return {"lead_id": str(lead_id), "status": lead_status}
+
+
+@router.post("/{investigation_id}/research/recover", status_code=status.HTTP_200_OK)
+async def recover_research_endpoint(
+    investigation_id: UUID, request: ResearchRecoverRequest, session: DatabaseSession
+) -> dict:
+    """Explicitly mark one stuck job FAILED; caller must stop its worker first.
+
+    Recovery neither kills a process nor infers successful completion. It only
+    appends a terminal event for the job the operator confirmed (`job_id` in
+    the request must still be the current job under the case lock; a job that
+    changed since confirmation yields 409 and is left untouched).
+    """
+    try:
+        job_id = await repository.recover_research_pass(
+            session, investigation_id, request.job_id
+        )
+    except InvestigationNotFound as exc:
+        raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    except ResearchPassJobChanged as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Research pass job changed since confirmation; reload before recovering",
+        ) from exc
+    except ResearchPassNotRecoverable as exc:
+        raise HTTPException(
+            status_code=409, detail=f"Research pass is not recoverable: {exc.args[0]}"
+        ) from exc
+    await session.commit()
+    return {
+        "investigation_id": str(investigation_id),
+        "status": "FAILED",
+        "job_id": str(job_id),
+        "reason": "operator_recovered",
+    }
 
 
 @router.post("/{investigation_id}/research/run", status_code=status.HTTP_202_ACCEPTED)

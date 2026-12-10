@@ -132,6 +132,19 @@ function lastResearchTimestamp(research: InvestigationDetail["research"]): strin
 type StepState = "done" | "active" | "todo" | "failed";
 type FlowStep = { label: string; state: StepState; detail: string | null };
 
+type LiveHeartbeatStatus = "fresh" | "stale" | "missing" | "unavailable";
+type LiveStream = {
+  connection: "idle" | "connecting" | "open" | "reconnecting" | "closed";
+  heartbeatAt: string | null;
+  heartbeatStatus: LiveHeartbeatStatus | null;
+};
+
+const idleLiveStream: LiveStream = {
+  connection: "idle",
+  heartbeatAt: null,
+  heartbeatStatus: null,
+};
+
 function researchSteps(research: InvestigationDetail["research"]): {
   steps: FlowStep[];
   stageProgress: number;
@@ -204,6 +217,7 @@ export default function InvestigationPage() {
   const [runOk, setRunOk] = useState(false);
   const [inflight, setInflight] = useState(false);
   const [lastRefreshAt, setLastRefreshAt] = useState<Date | null>(null);
+  const [liveStream, setLiveStream] = useState<LiveStream>(idleLiveStream);
 
   const loadInvestigation = useCallback(
     async (signal?: AbortSignal) => {
@@ -248,6 +262,7 @@ export default function InvestigationPage() {
     setRunOk(false);
     setInflight(false);
     setLastRefreshAt(null);
+    setLiveStream(idleLiveStream);
 
     const warningKey = `analysen:start-warning:${id}`;
     const warning = window.sessionStorage.getItem(warningKey);
@@ -266,6 +281,7 @@ export default function InvestigationPage() {
   }, [id, loadInvestigation]);
 
   const researchStatus = investigation?.research.status;
+  const researchJobId = investigation?.research.job_id;
   useEffect(() => {
     if (!researchStatus || !activeStatuses.includes(researchStatus)) return;
     let cancelled = false;
@@ -282,6 +298,71 @@ export default function InvestigationPage() {
       window.clearTimeout(timer);
     };
   }, [researchStatus, loadInvestigation]);
+
+  useEffect(() => {
+    if (researchStatus !== "RUNNING" || !researchJobId || typeof EventSource === "undefined") {
+      setLiveStream(idleLiveStream);
+      return;
+    }
+    let closed = false;
+    const source = new EventSource(`${API_BASE}/api/v1/investigations/${id}/events`);
+    setLiveStream({ connection: "connecting", heartbeatAt: null, heartbeatStatus: null });
+
+    const setConnection = (connection: LiveStream["connection"]) => {
+      if (closed) return;
+      // A heartbeat recorded on a previous connection expires with that
+      // connection. Until the (re)connected stream delivers a fresh
+      // heartbeat event, polling is the authority for heartbeat status.
+      setLiveStream({ connection, heartbeatAt: null, heartbeatStatus: null });
+    };
+    source.onopen = () => setConnection("open");
+    // EventSource reconnects on its own. A dropped stream is never a terminal
+    // signal: detail polling remains the authority for job completion.
+    source.onerror = () => {
+      setConnection(source.readyState === EventSource.CLOSED ? "closed" : "reconnecting");
+    };
+    const heartbeatListener = (event: MessageEvent<string>) => {
+      try {
+        const payload = JSON.parse(event.data) as {
+          job_id?: string;
+          heartbeat_at?: string | null;
+          heartbeat_status?: LiveHeartbeatStatus;
+        };
+        if (payload.job_id !== researchJobId || closed) return;
+        setLiveStream({
+          connection: "open",
+          heartbeatAt: payload.heartbeat_at ?? null,
+          heartbeatStatus: payload.heartbeat_status ?? "missing",
+        });
+      } catch {
+        // Malformed event is ignored; polling still shows the stored state.
+      }
+    };
+    const statusListener = (event: MessageEvent<string>) => {
+      try {
+        const payload = JSON.parse(event.data) as { status?: ResearchStatus };
+        if (payload.status && !activeStatuses.includes(payload.status)) {
+          source.close();
+          setConnection("closed");
+          void loadInvestigation();
+        }
+      } catch {
+        // Ignore malformed status events.
+      }
+    };
+    const endListener = () => {
+      source.close();
+      setConnection("closed");
+      void loadInvestigation();
+    };
+    source.addEventListener("heartbeat", heartbeatListener as EventListener);
+    source.addEventListener("status", statusListener as EventListener);
+    source.addEventListener("end", endListener);
+    return () => {
+      closed = true;
+      source.close();
+    };
+  }, [id, researchStatus, researchJobId, loadInvestigation]);
 
   async function startResearchPass() {
     if (!investigation || activeStatuses.includes(investigation.research.status) || inflight) return;
@@ -313,6 +394,48 @@ export default function InvestigationPage() {
     }
   }
 
+  async function recoverResearchPass() {
+    if (!isActive || inflight) return;
+    // Bind recovery to the job the operator confirms. If that job ends and a
+    // newer one starts before the request lands, the server refuses (409)
+    // instead of terminating the new job.
+    const expectedJobId = researchJobId;
+    if (!expectedJobId) {
+      setRunStatus("Ingen aktiv jobb å gjenopprette.");
+      return;
+    }
+    if (!window.confirm(
+      "Sikker på at workeren/crashed prosessen er stoppet? Aktiv jobb markeres FAILED; ingen prosess avsluttes automatisk.",
+    )) return;
+
+    setInflight(true);
+    setRunStatus("");
+    setRunOk(false);
+    try {
+      const response = await fetch(`${API_BASE}/api/v1/investigations/${id}/research/recover`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ job_id: expectedJobId }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (currentId.current !== id) return;
+      if (!response.ok) {
+        throw new Error(formatApiDetail(payload?.detail) || "Kunne ikke gjenopprette research-jobben.");
+      }
+      setRunOk(true);
+      setRunStatus("Aktiv jobb er eksplisitt markert FAILED. Terminal recovery er lagret; ingen resultat er påstått.");
+    } catch (caught) {
+      if (currentId.current === id) {
+        setRunStatus(caught instanceof Error ? caught.message : "Noe gikk galt.");
+      }
+    } finally {
+      if (currentId.current === id) {
+        setInflight(false);
+        void loadInvestigation();
+      }
+    }
+  }
+
   if (error && !investigation) {
     return (
       <main className="detail-shell">
@@ -332,6 +455,35 @@ export default function InvestigationPage() {
 
   const research = investigation.research;
   const isActive = activeStatuses.includes(research.status);
+  // Stream data is only a fresher view of the same public checkpoint; stored
+  // status remains authoritative and is never inferred from stream liveness.
+  // The stream heartbeat only counts while the stream is actually open:
+  // after a drop, the polled detail (research.*) is the authority again.
+  const streamIsLive = liveStream.connection === "open";
+  const heartbeatStatus = streamIsLive
+    ? liveStream.heartbeatStatus ?? research.heartbeat_status
+    : research.heartbeat_status;
+  const heartbeatAt = streamIsLive
+    ? liveStream.heartbeatAt ?? research.heartbeat_at
+    : research.heartbeat_at;
+  const heartbeatFresh = !stale && heartbeatStatus === "fresh";
+  const heartbeatMessage = stale
+    ? "Kan ikke bekrefte worker-status: API-data er foreldet."
+    : heartbeatStatus === "fresh"
+      ? "Nylig livstegn fra worker."
+      : heartbeatStatus === "unavailable"
+        ? "Heartbeat-tjenesten er utilgjengelig. Jobben er ikke bekreftet avsluttet."
+        : "Ingen ferske livstegn. Jobben kan jobbe, være blokkert eller ha stoppet; sluttstatus er ikke bekreftet.";
+  const liveMessage =
+    research.status !== "RUNNING"
+      ? ""
+      : liveStream.connection === "open"
+        ? "Live-strøm tilkoblet."
+        : liveStream.connection === "reconnecting"
+          ? "Live-strøm avbrutt; prøver å koble til på nytt. Polling fortsetter."
+          : liveStream.connection === "closed"
+            ? "Live-strømmen er avsluttet. Polling fortsetter."
+            : "Kobler til live-strøm …";
   const view = researchView[research.status];
   const timestamp = lastResearchTimestamp(research);
   const flow = researchSteps(research);
@@ -340,6 +492,11 @@ export default function InvestigationPage() {
   const completedModules = enabledModules.filter((item) => item.status === "COMPLETE").length;
   const doneLeads = investigation.leads.filter((lead) => TERMINAL_LEAD.includes(lead.status)).length;
   const canStart = enabledModules.length > 0 && !isActive && !inflight;
+  const claimGroups = [
+    { title: "Motstridende funn", items: investigation.claims.filter((claim) => claim.status === "CONTRADICTED") },
+    { title: "Kildestøttede funn", items: investigation.claims.filter((claim) => claim.status === "SUPPORTED" && claim.evidence.some((item) => item.relation === "supports")) },
+    { title: "Uavklarte funn og spor", items: investigation.claims.filter((claim) => claim.status !== "CONTRADICTED" && !(claim.status === "SUPPORTED" && claim.evidence.some((item) => item.relation === "supports"))) },
+  ];
 
   const actionLabel = inflight
     ? "Sender startforespørsel …"
@@ -360,9 +517,37 @@ export default function InvestigationPage() {
         {investigation.purpose ? <p>{investigation.purpose}</p> : <p>Ingen formålsbeskrivelse er registrert.</p>}
       </div>
 
+      <section className="detail-section intel-section" id="funn" aria-labelledby="intel-heading">
+        <div className="section-heading">
+          <span>FUNN</span>
+          <div>
+            <h2 id="intel-heading">Etterretningsoversikt</h2>
+            <p>Påstander og kildebelegg. Kildestøtte er ikke det samme som endelig bekreftelse.</p>
+          </div>
+          <a className="back-link" href={`/investigations/${id}/report`}>Åpne rapport →</a>
+        </div>
+        <div className="summary-grid">
+          {claimGroups.map((group) => (
+            <div key={group.title}><span>{group.title}</span><strong>{group.items.length}</strong></div>
+          ))}
+        </div>
+        {investigation.claims.length === 0 && (
+          <p className="empty-note">Ingen lagrede påstander ennå. Dette betyr ikke at kildene er ferdig undersøkt.</p>
+        )}
+        {claimGroups.filter((group) => group.items.length > 0).map((group) => (
+          <section className="intel-group" key={group.title} aria-label={group.title}>
+            <h3>{group.title} ({group.items.length})</h3>
+            {group.items.map((claim) => (
+              <ClaimCard key={claim.id} claim={claim} investigationId={id}
+                subjectName={investigation.entities.find((entity) => entity.id === claim.subject_entity_id)?.canonical_name ?? null} />
+            ))}
+          </section>
+        ))}
+      </section>
+
       <section className={`research-status-card research-status-card--${view.tone}`} aria-live="polite">
         <div className="research-status-main">
-          <span className={`activity-indicator ${research.status === "RUNNING" ? "activity-indicator--running" : ""}`} aria-hidden="true" />
+          <span className={`activity-indicator ${research.status === "RUNNING" && heartbeatFresh ? "activity-indicator--running" : ""}`} aria-hidden="true" />
           <div>
             <p className="eyebrow">RESEARCHSTATUS</p>
             <h2>{view.title}</h2>
@@ -377,6 +562,13 @@ export default function InvestigationPage() {
           <div><span>Sist lest av UI</span><strong>{lastRefreshAt ? lastRefreshAt.toLocaleTimeString("nb-NO") : "–"}</strong></div>
         </div>
 
+        {research.status === "RUNNING" && (
+          <div role="status" className={heartbeatFresh ? "form-success" : "form-error"}>
+            {heartbeatMessage}
+            {heartbeatAt && <> Siste livstegn: {formatDate(heartbeatAt)}.</>}
+            {liveMessage && <> {liveMessage}</>}
+          </div>
+        )}
         <div className="research-timeline" aria-label="Research-tidspunkter">
           <span>Forespurt <strong>{formatDate(research.requested_at)}</strong></span>
           <span>Købekreftet <strong>{formatDate(research.enqueued_at)}</strong></span>
@@ -391,6 +583,11 @@ export default function InvestigationPage() {
           <button className="secondary-button" onClick={() => void loadInvestigation()}>
             Oppdater nå
           </button>
+          {isActive && (
+            <button type="button" className="secondary-button" onClick={() => void recoverResearchPass()} disabled={inflight}>
+              Marker stuck jobb som FAILED
+            </button>
+          )}
           {isActive && <span className="auto-refresh-note">Oppdateres automatisk hvert 2,5 sekund</span>}
         </div>
 
@@ -527,22 +724,6 @@ export default function InvestigationPage() {
         </div>
       </section>
 
-      <section className="detail-section">
-        <div className="section-heading">
-          <span>FUNN</span>
-          <div>
-            <h2>Påstander og kildebelegg</h2>
-            <p>{investigation.document_count} dokumenter · {investigation.evidence_count} evidence-poster</p>
-          </div>
-        </div>
-        {investigation.claims.length ? (
-          investigation.claims.map((claim) => (
-            <ClaimCard key={claim.id} claim={claim} investigationId={id} />
-          ))
-        ) : (
-          <p className="empty-note">Ingen lagrede påstander ennå.</p>
-        )}
-      </section>
     </main>
   );
 }
@@ -550,18 +731,21 @@ export default function InvestigationPage() {
 function ClaimCard({
   claim,
   investigationId,
+  subjectName,
 }: {
   claim: ClaimState;
   investigationId: string;
+  subjectName: string | null;
 }) {
   return (
     <article className="claim-card">
       <div className="claim-header">
         <strong>{claim.predicate}</strong>
         <span className={`claim-status claim-${claim.status.toLowerCase()}`}>
-          {claimLabel[claim.status] || claim.status}
+          {claim.status === "SUPPORTED" && !claim.evidence.some((item) => item.relation === "supports") ? "Mangler støttende kildebelegg" : claimLabel[claim.status] || claim.status}
         </span>
       </div>
+      <small>Gjelder: {subjectName || "Ikke identifisert i denne visningen"}</small>
       <p>{valueText(claim.value)}</p>
       <small>Opprettet: {formatDate(claim.created_at)}</small>
       {claim.evidence.length ? (
@@ -570,7 +754,7 @@ function ClaimCard({
             const source = safeHttpUrl(evidence.original_url) || safeHttpUrl(evidence.canonical_url);
             return (
               <div className="evidence-card" key={`${evidence.evidence_id}:${evidence.relation}`}>
-                <strong>{evidence.relation} · {evidence.source_name || "Ukjent kilde"}</strong>
+                <strong>{({ supports: "Støtter", contradicts: "Motsier", context: "Kontekst" } as const)[evidence.relation]} · {evidence.source_name || "Ukjent kilde"}</strong>
                 {evidence.excerpt && <p>{evidence.excerpt}</p>}
                 <small>
                   Locator: {valueText(evidence.locator)} · hentet {formatDate(evidence.fetched_at)} · SHA-256: {evidence.sha256 || "ikke registrert"}

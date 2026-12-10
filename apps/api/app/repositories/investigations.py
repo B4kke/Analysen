@@ -15,14 +15,28 @@ from apps.api.app.domain.models import (
     InvestigationRecord,
     Lead,
     ResearchPassState,
+    ResearchPassStatus,
 )
 from apps.api.app.domain.scope import InvestigationModuleRecord, ScopeModule, ScopeUpdate
 from apps.api.app.services.lead_gate import gate_lead
 from apps.api.app.services.research_state import reduce_research_events
+from apps.api.app.services.source_router import EXECUTOR_ROUTES, executor_source_enabled
 
 
 class InvestigationNotFound(LookupError):
     pass
+
+
+class InvestigationBusy(RuntimeError):
+    """A research pass is pending or running; destructive work must wait."""
+
+
+class ResearchPassNotRecoverable(RuntimeError):
+    """No active research-pass job exists that can explicitly be recovered."""
+
+
+class ResearchPassJobChanged(RuntimeError):
+    """The active job changed after the operator confirmed recovery."""
 
 
 def _record(row) -> InvestigationRecord:
@@ -378,10 +392,15 @@ def _lead_row(lead: Lead) -> dict:
     }
 
 
-def _source_enabled(module: ScopeModule) -> bool:
-    """Any enabled source counts today; per-module routing arrives with AQ-006."""
+def _source_enabled(lead_type: str) -> bool:
+    """Apply the same named-provider switch at admission and execution.
+
+    Unknown/manual lead types retain the existing audit/unsupported-executor
+    behavior; the execution allowlist still refuses every unknown route.
+    """
     _, sources, _ = get_settings().validate_yaml_configs()
-    return any(source.enabled for source in sources.sources.values())
+    executor = EXECUTOR_ROUTES.get(lead_type)
+    return executor is None or executor_source_enabled(executor, sources)
 
 
 async def propose_lead(
@@ -397,7 +416,7 @@ async def propose_lead(
     decision = gate_lead(
         investigation,
         lead,
-        source_enabled=_source_enabled(lead.scope_area),
+        source_enabled=_source_enabled(lead.lead_type),
     )
     row = _lead_row(lead)
     status = "PENDING" if decision is None else "BLOCKED"
@@ -522,6 +541,51 @@ async def export_investigation(session: AsyncSession, investigation_id: UUID) ->
     }
 
 
+async def recover_research_pass(
+    session: AsyncSession,
+    investigation_id: UUID,
+    expected_job_id: UUID,
+    *,
+    error_code: str = "operator_recovered",
+) -> UUID:
+    """Explicitly terminate one stuck job as FAILED; never infer success.
+
+    The caller must have established that the worker/crashed process is stopped
+    and must name the job it confirmed. The expected job id is compared with
+    the current job under the case lock: if the confirmed job already ended
+    and a newer job started, recovery refuses (ResearchPassJobChanged) instead
+    of terminating the new job. The job id is preserved and append-only
+    history is retained. Only currently active jobs can be recovered; terminal
+    jobs are never rewritten.
+    """
+    await get_investigation_record(session, investigation_id, for_update=True)
+    current = await get_research_state(session, investigation_id)
+    active_statuses = {
+        ResearchPassStatus.REQUESTED,
+        ResearchPassStatus.ENQUEUED,
+        ResearchPassStatus.RUNNING,
+    }
+    if current.status not in active_statuses or current.job_id is None:
+        raise ResearchPassNotRecoverable(current.status.value)
+    if current.job_id != expected_job_id:
+        raise ResearchPassJobChanged(
+            f"expected {expected_job_id}, current {current.job_id}"
+        )
+    job_id = current.job_id
+    await _audit(
+        session,
+        investigation_id,
+        "RESEARCH_PASS_FAILED",
+        {
+            "job_id": str(job_id),
+            "error_code": error_code,
+            "prior_status": current.status.value,
+            "recovery": "operator_recovered",
+        },
+    )
+    return job_id
+
+
 async def delete_investigation(session: AsyncSession, investigation_id: UUID) -> None:
     """Delete one investigation and all cascade-owned data (GDPR erasure).
 
@@ -531,6 +595,16 @@ async def delete_investigation(session: AsyncSession, investigation_id: UUID) ->
     surviving audit row (investigation_id becomes NULL via ON DELETE SET NULL).
     """
     await get_investigation_record(session, investigation_id, for_update=True)
+    # A running pass commits per lead and holds no long transaction. Deleting
+    # the case underneath it makes its terminal audit insert fail on the
+    # foreign key, so refuse while a job is pending or running.
+    state = await get_research_state(session, investigation_id)
+    if state.status in {
+        ResearchPassStatus.REQUESTED,
+        ResearchPassStatus.ENQUEUED,
+        ResearchPassStatus.RUNNING,
+    }:
+        raise InvestigationBusy(state.status.value)
     await _audit(
         session,
         investigation_id,
@@ -598,6 +672,7 @@ COVERAGE_COUNTER_KEYS = frozenset(
         "content_fragment_error_count",
         "iiif_error_count",
         "concordance_error_count",
+        "concordance_skipped_count",
         "crop_unavailable_count",
         "identity_match_count",
         "identity_probable_count",
@@ -612,6 +687,7 @@ async def bump_module_coverage(
     module: ScopeModule,
     *,
     provider: str,
+    document_increment: int = 1,
     query_class: str | None = None,
     endpoints: list[str] | None = None,
     counters: dict[str, int] | None = None,
@@ -627,6 +703,8 @@ async def bump_module_coverage(
     deduplicated; the time range widens monotonically. Unknown counter keys
     are ignored.
     """
+    if document_increment < 0:
+        raise ValueError("document_increment must be nonnegative")
     clean_counters = {
         key: max(0, int(value))
         for key, value in (counters or {}).items()
@@ -639,7 +717,7 @@ async def bump_module_coverage(
             to_jsonb(COALESCE((coverage->>'query_count')::int, 0) + 1)
         ),
         '{document_count}',
-        to_jsonb(COALESCE((coverage->>'document_count')::int, 0) + 1)
+        to_jsonb(COALESCE((coverage->>'document_count')::int, 0) + CAST(:document_increment AS int))
     )"""
     for key in sorted(clean_counters):
         core = (
@@ -688,6 +766,7 @@ async def bump_module_coverage(
             "id": investigation_id,
             "module": module.value,
             "provider": provider,
+            "document_increment": document_increment,
             "query_class": query_class,
             "endpoints": json.dumps(sorted(set(endpoints or []))),
             "time_from": time_from,

@@ -36,8 +36,11 @@ claims that pass through the canonical verifier. No model calls.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Protocol
@@ -54,8 +57,17 @@ from apps.api.app.services.nb_article_extract import (
     NBExtractError,
     PageOcrFn,
     extract_permitted_article,
+    page_image_size,
 )
 from apps.api.app.services.nb_article_locator import match_page_anchors, parse_original_url
+from apps.api.app.services.nb_iiif_geometry import (
+    CanvasGeometry,
+    NativeRegionPage,
+    ScaledPage,
+    native_crop_on_canvas,
+    project_anchors,
+    translate_native_region_anchors,
+)
 from apps.api.app.services.raw_store import store_raw_bytes, store_raw_snapshot
 
 LEAD_TYPE = "nb_newspaper_search"
@@ -70,6 +82,13 @@ MAX_ORIGINAL_URL_BRIDGES = 5
 MAX_ISSUES_PER_QUERY = 25
 MAX_PAGES_PER_ISSUE = 5
 MAX_DUPLICATE_SKIPS = 25
+# Hard wall-clock ceiling for one NB lead. `execute_nb_media_lead` cancels
+# in-flight work; the per-issue check can end earlier with partial output.
+NB_LEAD_TIME_BUDGET_SECONDS = 120.0
+# Stop calling a failing DH-lab after this many consecutive errors instead of
+# paying one timeout per remaining issue. Skipped issues are reported, never
+# silently treated as "no context".
+MAX_CONSECUTIVE_CONCORDANCE_ERRORS = 3
 
 # DH-lab /conc bounds from docs/NATIONAL_LIBRARY.md ("bounded window/limit").
 CONC_WINDOW = 10
@@ -181,6 +200,51 @@ class NBPageFetchDenied(Exception):
     def __init__(self, message: str, *, access_class: str = "UNKNOWN") -> None:
         super().__init__(message)
         self.access_class = access_class
+
+
+async def fetch_permitted_native_region(
+    client: NBMediaClient,
+    verdict: NBAccessVerdict,
+    item_id: str,
+    page_urn: str | None,
+    anchors: list[str],
+) -> NativeRegionPage:
+    """Fail-closed rights recheck on every native-region image call."""
+    if (
+        not verdict.allow_page_fetch or page_urn is None
+        or not str(page_urn).strip() or not item_id.strip() or not anchors
+    ):
+        raise NBPageFetchDenied("native region access denied")
+    fn = getattr(client, "fetch_anchored_page_region", None)
+    if not callable(fn):
+        raise NBPageFetchDenied("native region adapter unavailable")
+    page: NativeRegionPage = await fn(item_id, page_urn, anchors)
+    if not isinstance(page, NativeRegionPage) or not page.raw_bytes:
+        raise NBPageFetchDenied("native region response malformed")
+    return page
+
+
+async def fetch_permitted_scaled_image(
+    client: NBMediaClient,
+    verdict: NBAccessVerdict,
+    item_id: str,
+    page_urn: str | None,
+) -> ScaledPage:
+    """Second, independent policy gate before any scaled network request."""
+    if (
+        not verdict.allow_page_fetch
+        or page_urn is None
+        or not str(page_urn).strip()
+        or not item_id.strip()
+    ):
+        raise NBPageFetchDenied("scaled image access denied")
+    fn = getattr(client, "fetch_scaled_page_image", None)
+    if not callable(fn):
+        raise NBPageFetchDenied("scaled image adapter unavailable")
+    page: ScaledPage = await fn(item_id, page_urn)
+    if not isinstance(page, ScaledPage) or not page.raw_bytes:
+        raise NBPageFetchDenied("scaled image response malformed")
+    return page
 
 
 async def fetch_permitted_page_image(
@@ -345,15 +409,16 @@ def _query_class(raw: Any) -> QueryClass:
 
 
 async def _fail(
-    session: AsyncSession, investigation_id: UUID, lead_id: UUID, reason: str
+    session: AsyncSession,
+    investigation_id: UUID,
+    lead_id: UUID,
+    reason: str,
+    *,
+    extra: dict[str, Any] | None = None,
 ) -> str:
     await repository.set_lead_status(session, investigation_id, lead_id, "FAILED", reason)
-    await repository._audit(
-        session,
-        investigation_id,
-        "LEAD_EXECUTED",
-        {"lead_id": str(lead_id), "status": "FAILED", "reason": reason},
-    )
+    payload = {"lead_id": str(lead_id), "status": "FAILED", "reason": reason, **(extra or {})}
+    await repository._audit(session, investigation_id, "LEAD_EXECUTED", payload)
     return "FAILED"
 
 
@@ -367,6 +432,50 @@ async def execute_nb_media_lead(
     access_decider: Any | None = None,
     page_ocr_fn: PageOcrFn | None = None,
     crop_ocr_fn: PageOcrFn | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> str:
+    """Execute one admitted PENDING lead under a hard wall-clock ceiling.
+
+    Cancellation rolls back this lead's session changes; raw-store bytes already
+    written are immutable content-addressed artifacts, never evidence. CPU work
+    in an OCR thread may finish after cancellation, but cannot emit claims.
+    """
+    try:
+        async with asyncio.timeout(NB_LEAD_TIME_BUDGET_SECONDS):
+            return await _execute_nb_media_lead_impl(
+                session,
+                investigation_id,
+                lead_id,
+                lead,
+                client=client,
+                persist_fn=persist_fn,
+                access_decider=access_decider,
+                page_ocr_fn=page_ocr_fn,
+                crop_ocr_fn=crop_ocr_fn,
+                clock=clock,
+            )
+    except TimeoutError:
+        await session.rollback()
+        return await _fail(
+            session,
+            investigation_id,
+            lead_id,
+            "time_budget_reached",
+            extra={"stop_reason": "time_budget_reached", "hard_timeout": True},
+        )
+
+
+async def _execute_nb_media_lead_impl(
+    session: AsyncSession,
+    investigation_id: UUID,
+    lead_id: UUID,
+    lead: Lead,
+    client: NBMediaClient | None = None,
+    persist_fn: Any | None = None,
+    access_decider: Any | None = None,
+    page_ocr_fn: PageOcrFn | None = None,
+    crop_ocr_fn: PageOcrFn | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> str:
     """Execute one admitted PENDING ``nb_newspaper_search`` lead.
 
@@ -457,6 +566,8 @@ async def execute_nb_media_lead(
     candidate_count = len(issues)
     located_count = 0
     concordance_count = 0
+    concordance_skipped = 0
+    consecutive_concordance_errors = 0
     mention_count = 0
     fulltext_count = 0
     restricted_count = 0
@@ -475,8 +586,12 @@ async def execute_nb_media_lead(
     earliest_issued: date | None = None
     latest_issued: date | None = None
     stop_reason = "issue_cap_reached" if capped else "completed"
+    started_at = clock()
 
     for issue in issues:
+        if clock() - started_at >= NB_LEAD_TIME_BUDGET_SECONDS:
+            stop_reason = "time_budget_reached"
+            break
         item_id = _field(issue, "item_id")
         issue_urn = _field(issue, "issue_urn")
         publication = _field(issue, "publication")
@@ -532,15 +647,23 @@ async def execute_nb_media_lead(
             if _field(page, "page_urn") is not None
         ]
         conc_by_urn: dict[str, str] = {}
+        concs: list[Any]
         if page_urns and verdict.allow_context:
-            dhlab_attempted = True
-            try:
-                concs = await resolved_client.dhlab_conc(
-                    page_urns, query, window=CONC_WINDOW, limit=CONC_LIMIT
-                )
-            except Exception:
-                concordance_errors += 1
+            if consecutive_concordance_errors >= MAX_CONSECUTIVE_CONCORDANCE_ERRORS:
+                concordance_skipped += 1
                 concs = []
+            else:
+                dhlab_attempted = True
+                try:
+                    concs = await resolved_client.dhlab_conc(
+                        page_urns, query, window=CONC_WINDOW, limit=CONC_LIMIT
+                    )
+                except Exception:
+                    concordance_errors += 1
+                    consecutive_concordance_errors += 1
+                    concs = []
+                else:
+                    consecutive_concordance_errors = 0
             for conc in concs or []:
                 urn = _field(conc, "urn")
                 context = _field(conc, "context")
@@ -620,6 +743,8 @@ async def execute_nb_media_lead(
             # derived Document/Evidence with parent geometry (best-effort: a
             # skipped crop never blocks the mention itself).
             image_document_id: UUID | None = None
+            canvas_size: tuple[int, int] | None = None
+            native_region: tuple[int, int, int, int] | None = None
             crop_text: str | None = None
             crop_evidence_id: UUID | None = None
             image_allowed = verdict.allow_page_fetch and page_urn is not None
@@ -630,16 +755,76 @@ async def execute_nb_media_lead(
                     image_bytes = await fetch_permitted_page_image(
                         resolved_client, verdict, str(page_urn)
                     )
+                    # Compressed bytes may fit 32 MiB while decoded pixels
+                    # exceed 45 MP. Both bounds trigger a verified fallback.
+                    if callable(
+                        getattr(resolved_client, "fetch_anchored_page_region", None)
+                    ):
+                        try:
+                            await asyncio.to_thread(page_image_size, image_bytes)
+                        except NBExtractError as image_exc:
+                            if image_exc.code == "image_too_large":
+                                raise
                 except NBPageFetchDenied:
                     page_fetch_blocked += 1
                     image_bytes = b""
                 except Exception as exc:
-                    return await _fail(
-                        session,
-                        investigation_id,
-                        lead_id,
-                        f"source_error:{type(exc).__name__}",
-                    )
+                    image_bytes = b""
+                    image_too_large = getattr(exc, "code", None) == "image_too_large"
+                    # An oversized native raster may be replaced only by a
+                    # manifest-verified derivative; unknown failures do not
+                    # authorize a second network request.
+                    if image_too_large:
+                        scaled_attempted = False
+                        scaled_error_type: str | None = None
+                        if isinstance(item_id, str):
+                            if page_anchors:
+                                try:
+                                    region = await fetch_permitted_native_region(
+                                        resolved_client, verdict, item_id,
+                                        str(page_urn), page_anchors,
+                                    )
+                                    image_bytes = region.raw_bytes
+                                    canvas_size = (
+                                        region.canvas.width, region.canvas.height
+                                    )
+                                    native_region = (
+                                        region.source_x, region.source_y,
+                                        region.raster_width, region.raster_height,
+                                    )
+                                except Exception:
+                                    image_bytes = b""
+                            if not image_bytes:
+                                scaled_attempted = True
+                                try:
+                                    derivative = await fetch_permitted_scaled_image(
+                                        resolved_client, verdict, item_id,
+                                        str(page_urn),
+                                    )
+                                    image_bytes = derivative.raw_bytes
+                                    canvas_size = (
+                                        derivative.canvas.width,
+                                        derivative.canvas.height,
+                                    )
+                                except Exception as scaled_exc:
+                                    image_bytes = b""
+                                    scaled_error_type = type(scaled_exc).__name__
+                        if not image_bytes:
+                            if scaled_attempted and scaled_error_type:
+                                return await _fail(
+                                    session,
+                                    investigation_id,
+                                    lead_id,
+                                    f"source_error:{scaled_error_type}",
+                                )
+                            crop_skipped += 1
+                    else:
+                        return await _fail(
+                            session,
+                            investigation_id,
+                            lead_id,
+                            f"source_error:{type(exc).__name__}",
+                        )
                 if isinstance(image_bytes, (bytes, bytearray)) and bytes(image_bytes):
                     # PUBLIC_VIEW_ONLY may be fetched for an in-memory, rights-gated
                     # derived crop but the full page is not retained unless the
@@ -662,6 +847,8 @@ async def execute_nb_media_lead(
                             query=query,
                             anchors=page_anchors,
                             page_bytes=bytes(image_bytes),
+                            canvas_size=canvas_size,
+                            native_region=native_region,
                             verdict=verdict,
                             upstream_license=upstream_license,
                             page_ocr_fn=page_ocr_fn,
@@ -752,6 +939,7 @@ async def execute_nb_media_lead(
             "content_fragment_error_count": content_fragment_errors,
             "iiif_error_count": iiif_errors,
             "concordance_error_count": concordance_errors,
+            "concordance_skipped_count": concordance_skipped,
             "crop_unavailable_count": crop_skipped,
             "identity_match_count": identity_match_count,
             "identity_probable_count": identity_probable_count,
@@ -784,6 +972,7 @@ async def execute_nb_media_lead(
             "content_fragment_errors": content_fragment_errors,
             "iiif_errors": iiif_errors,
             "concordance_errors": concordance_errors,
+            "concordance_skipped": concordance_skipped,
             "identity_match_count": identity_match_count,
             "identity_probable_count": identity_probable_count,
             "identity_unresolved_count": identity_unresolved_count,
@@ -1056,6 +1245,8 @@ async def _extract_and_persist_crop(
     anchors: list[str],
     page_bytes: bytes,
     verdict: NBAccessVerdict,
+    canvas_size: tuple[int, int] | None = None,
+    native_region: tuple[int, int, int, int] | None = None,
     upstream_license: str | None,
     page_ocr_fn: PageOcrFn | None = None,
     crop_ocr_fn: PageOcrFn | None = None,
@@ -1071,11 +1262,40 @@ async def _extract_and_persist_crop(
     """
     if page_urn is None or not verdict.allow_derived_crop or not anchors:
         return None, None, None
+    projected_anchors = list(anchors)
+    if canvas_size is not None:
+        from apps.api.app.services.nb_article_extract import page_image_size
+
+        try:
+            width, height = await asyncio.to_thread(page_image_size, page_bytes)
+            if native_region is not None:
+                x0, y0, region_w, region_h = native_region
+                if (width, height) != (region_w, region_h):
+                    return None, None, None
+                projected_anchors = translate_native_region_anchors(
+                    list(anchors),
+                    x0=x0,
+                    y0=y0,
+                    width=region_w,
+                    height=region_h,
+                )
+            else:
+                projected_anchors = project_anchors(
+                    list(anchors),
+                    canvas=CanvasGeometry(*canvas_size),
+                    image_width=width,
+                    image_height=height,
+                )
+        except Exception:
+            return None, None, None
+        if not projected_anchors:
+            return None, None, None
     try:
-        extraction = extract_permitted_article(
+        extraction = await asyncio.to_thread(
+            extract_permitted_article,
             page_bytes,
             page_urn=page_urn,
-            anchor_xywh=list(anchors),
+            anchor_xywh=projected_anchors,
             target_expression=query,
             page_ocr_fn=page_ocr_fn,
             crop_ocr_fn=crop_ocr_fn,
@@ -1086,6 +1306,12 @@ async def _extract_and_persist_crop(
         return None, None, None
     if not extraction.target_validated or not extraction.crop_text:
         return None, None, None
+    if canvas_size is not None:
+        extraction.region.canvas_width = canvas_size[0]
+        extraction.region.canvas_height = canvas_size[1]
+        if native_region is not None:
+            extraction.region.native_source_x = native_region[0]
+            extraction.region.native_source_y = native_region[1]
     try:
         _crop_digest, crop_key = store_raw_bytes(extraction.crop_bytes)
     except Exception:
@@ -1143,6 +1369,26 @@ async def _persist_crop_document(
     region = extraction.region
     crop_text = extraction.crop_text or ""
     excerpt = crop_text[:2000] or None
+    source_crop: dict[str, int] | None = None
+    if (
+        region.native_source_x is not None
+        and region.native_source_y is not None
+        and region.canvas_width is not None
+        and region.canvas_height is not None
+    ):
+        source_crop = native_crop_on_canvas(
+            canvas=CanvasGeometry(region.canvas_width, region.canvas_height),
+            origin_x=region.native_source_x,
+            origin_y=region.native_source_y,
+            raster_width=region.page_width,
+            raster_height=region.page_height,
+            crop_x=region.x,
+            crop_y=region.y,
+            crop_width=region.w,
+            crop_height=region.h,
+        )
+        if source_crop is None:
+            raise ValueError("native region crop exceeds source canvas")
     locator = {
         "provider": PROVIDER,
         "item_id": item_id,
@@ -1162,9 +1408,32 @@ async def _persist_crop_document(
         "license_code": verdict.license_code or upstream_license,
         "source_url": source_url,
         "ocr_lang": "nor",
+        "source_canvas": (
+            {"width": region.canvas_width, "height": region.canvas_height}
+            if region.canvas_width is not None else None
+        ),
+        "page_raster_is_derivative": region.canvas_width is not None,
+        "source_crop": source_crop,
+        "page_image_type": (
+            "native_iiif_region" if region.native_source_x is not None
+            else "scaled_full_page" if region.canvas_width is not None
+            else "original_full_page"
+        ),
+        "native_region_origin": (
+            {"x": region.native_source_x, "y": region.native_source_y}
+            if region.native_source_x is not None else None
+        ),
+        "raster_anchor": region.anchor_xywh,
+        "raster_sha256": region.page_sha256,
+        "region_algorithm": "local_anchor_v2",
+        "validation_method": "contiguous_spatial_tokens",
+        "text_completeness": "PARTIAL_CONTEXT",
+        "ocr_word_count": extraction.ocr_word_count,
+        "ocr_mean_confidence": extraction.ocr_mean_confidence,
     }
     structured_value = {
         "crop": locator["crop"],
+        "source_crop": source_crop,
         "page": locator["page"],
         "hashes": {
             "page_sha256": region.page_sha256,
@@ -1172,6 +1441,8 @@ async def _persist_crop_document(
         },
         "target_validated": bool(extraction.target_validated),
         "ocr_lang": "nor",
+        "ocr_word_count": extraction.ocr_word_count,
+        "ocr_mean_confidence": extraction.ocr_mean_confidence,
     }
     source = SourceRegistryRecord(
         id="nb_catalog",

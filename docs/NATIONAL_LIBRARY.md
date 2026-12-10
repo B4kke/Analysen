@@ -390,6 +390,8 @@ En NB-search må være bounded:
 - max pages per issue,
 - max page/image fetches,
 - max concordances,
+- wall-clock-budsjett per lead med eksplisitt `stop_reason`,
+- circuit breaker ved gjentatte DH-lab-feil; hoppede forsøk rapporteres i coverage,
 - dedup på item/page/query,
 - stop ved gjentatte/dupliserte resultater,
 - stop når identity forblir unresolved etter relevante signaler,
@@ -459,3 +461,72 @@ NB-stacken er ikke ferdig før en kontrollert E2E-test beviser:
 `person target -> deterministic NB seed -> lead gate -> source router -> NB adapter -> raw snapshot -> page/concordance -> rights gate -> MediaMention -> entity resolution -> evidence/claim -> verifier -> coverage -> ReportDocument -> JSON/HTML/PDF/web`
 
 External NB/model boundary kan fakes i E2E. Database, repositories, research-loop, provenance, verifier og report builder skal være ekte.
+
+
+## AQ-047: Lokal utsnittsvalidering v2
+
+- Separate treff på en side skal ikke utvide et utsnitt på tvers av artikler/kolonner. Første gyldige IIIF-anker definerer et fast lokalt nabolag; utvidelse er ikke transitiv. Dette er et kontekstutsnitt, ikke komplett artikkelsegmentering.
+- Re-OCR validerer én sammenhengende, lokalt plassert sekvens av hele tokens i lagret tekst; ikke substring, urelaterte treff eller identitet. Linjeskift beholdes. PNG er uendret utsnitt av sidepiksler; kun OCR-tolkningen er derivert.
+- 45 MP pikselbudsjett, 45 s Tesseract-timeout, 30 000 ord per OCR-pass, asynkron CPU-offload. Feil ved sidebildet degraderer til metadata/lovlig kontekst.
+- Gjenbruk krever eksplisitt, eksakt lisensbelegg; visning er ikke gjenbruk. Både raw-download og bildeendepunkt krever den samme saks- og evidensbundne embedding-tillatelsen.
+- IIIF Image API 3.0 kan returnere nedskalert full/max ved maxArea/maxWidth/maxHeight; ikke gjett transform for ankre utenfor bildet. Full verifikasjon av canvas-to-image transform gjenstår. Se https://iiif.io/api/image/3.0/ og https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html.
+
+Native OCR: `python -m scripts.nb_native_ocr_smoke` (Linux, Tesseract + nor traineddata, DejaVuSans). Separate workflow uses actual OCR on synthetic public-document imagery and asserts byte hashes, exact stored crop pixels, local text validation and exclusion of an unrelated region. Crop OCR uses grayscale/autocontrast and PSM 6; full page uses PSM 3. Source pixels remain unchanged. OCR mean confidence is a diagnostic of character recognition, never factual or identity confidence. Diagnostic nb_probe only downloads images with explicit reuse permission and no longer prints fragment or concordance text.
+
+Separate NB-only live verification: `python -m scripts.nb_live_document_smoke`. Bounded institutional-topic search (2 issues, 2 pages), checks Catalog, contentfragments, IIIF and page correlation. At most one image fetch, only if search and fresh identity-matched detail metadata explicitly permit reuse. Does not persist or print original content. Boolean flags distinguish real locator verification, image retrieval and OCR crop verification; no permitted image means unverified image/crop rather than success. Fixture CI and native OCR gate remain independent.
+
+
+### Live-kontrakt: Contentfragments (2026-12-01)
+- NB sin HTTP-kontrakt er `q`, `fragments`, `fragSize` ved `/catalog/v1/items/{id}/contentfragments`; tidligere `query`/`maxPages` gav HTTP 400 (verifisert i GitHub Actions 2026-11-21). Kilde: offisiell katalog-OpenAPI og NBs DHLAB-eksempel.
+- `fragments` er antall tekstsnutter, ikke antall forskjellige sider. Applikasjonen dedupliserer på `pageid` og tar et separat sidebudsjett. Selve snippet-teksten regnes aldri som artikkeltekst.
+- Hvis `pageNumber` mangler, utled ordinal kun fra eksakt `item_id + '_' + sidetall`. Alle andre URN-formater gir uavklart sidetall og skal ikke gjette ved IIIF-korrelasjon.
+
+
+### AQ-050 — Kolonnelokal kontekstekstraksjon
+OCR-ord grupperes i horisontale linjer etter baseline og splittes på store mellomrom. Et eksakt IIIF-anker velger linje i et fast horisontalt nabolag; bare nabobaselinjer med forankret overlapp og begrenset vertikal avstand kan legges til. Kryssing til nabospalte, store blankrom, ustabile eller for vide regioner avvises. Maks 14 linjer og 40 % sidehøyde. Resultatet er fortsatt `PARTIAL_CONTEXT`, aldri komplett artikkel.
+
+
+### IIIF moderne canvas-URL (observasjon 2026-12-01)
+Live NB returnerer `https://api.nb.no/catalog/v1/iiif/<32-hex item-id>/canvas/<eksakt URN:NBN pageid>`. Dette er forskjellig fra eldre `/items/<id>/canvas/<heltall>`. Matcher derfor både *eksakt katalog-ID* og *eksakt full side-URN* fra contentfragments, uavhengig av sidetall. Feil kilde-ID, feil full URN, ukjent vertsnavn eller protokoll avvises. Testfunn fra Oplandenes Avis og Fædrelandet, 1881, er offentlige historiske avisreferanser.
+
+
+### NB IIIF Image API-versjon
+Live bildenedlasting ved `/full/max/0/default.jpg` gav HTTP 400 (2026-12-01), etter at eksakt canvas-korrelasjon var verifisert. NBs IIIF 2.x-eksempler benytter `/full/full/0/default.jpg`. Full original forsøkes først. Hvis originalen avvises med `image_too_large`, kan verifisert native ROI eller skalert derivative brukes etter kontrakten i neste avsnitt; ellers gis crop/bilde utilgjengelig. Ingen koordinater rekonstrueres ved blind nedskalering.
+
+
+### NB manifest for bevisbar koordinattransformasjon
+Full oppløsning via IIIF 2.x kan gi `image_too_large`. Vi bruker ikke blind nedskalering. `manifest_canvas_geometry` krever en *unik eksakt* katalog-ID + side-URN i IIIF Presentation manifest, med gyldige bredde-/høydemål. `project_anchors` bruker heltallsaritmetikk for konservativ, utad avrunding ved nedskalering. Skalert flyt er koblet til produksjon; kravene og verifiseringen er beskrevet i AQ-053/AQ-054.
+
+
+### Manifest-bundet skalert IIIF-raster (AQ-053)
+Native full-size raster begrenses av 32 MiB og 45 MP. Kun når originalen avvises med `image_too_large` kan den kanoniske NB-adapteren etter ny rettighetskontroll hente **eksakt verifisert** canvas-geometri fra begrenset IIIF manifest (maks 4 MiB). Dersom verifiserte in-kanvas-anchors finnes, forsøkes først native IIIF ROI. Hvis ikke, eller native ikke ga resultat, kan `/full/1800,/0/default.jpg` (IIIF 2.x) brukes. Flyten er:
+
+```text
+full original
+  -> native IIIF ROI (native piksler; ingen skalering)
+  -> scaled full-page derivative
+  -> crop utilgjengelig
+```
+
+For skalert fullpage kreves korrekt aspect ratio, output under 32 MiB/45 MP, ingen upscale, og `1 <= width <= requested_width`. NB kan cappe forespurt bredde, så output trenger ikke være nøyaktig 1800 px; eksempelvis er 1461 px for et server-cappet 5841×8337-canvas gyldig. `SCALED_PAGE_WIDTH=1800` er *forespurt maksbredde*, ikke kravet om returnert bredde. Originale `xywh` transformeres til raster med heltallsmatematikk. `page_image_type` skiller `native_iiif_region`, `scaled_full_page` og `original_full_page`; `page_raster_is_derivative` skiller original fra derivative. `source_crop` kreves kun for verifisert `native_iiif_region`, ikke for `scaled_full_page`. Sammenkoblet belegg registrerer original canvas, source/raster-koordinater og sha256. `page_sha256` er hash av nedlastet side/region/scaled-raster, ikke hash av stor urørt originalsiden; `crop_sha256` er hash av output-cropen; `raster_sha256` speiler `page_sha256`. Rettighetsbegrenset innhold persisteres ikke. Live OCR er verifisert separat i AQ-054; `scripts/nb_live_document_smoke.py` krever faktisk crop OCR. `unvalidated` er ikke ekvivalent med dokumentert artikkel.
+
+Live-test `scripts/nb_live_document_smoke.py` skiller nå native bilde, skalert derivat, validerte kildepunkter og faktisk crop OCR. Kan returnere `unvalidated` for korrekt transformert men ikke OCR-verifisert tekst; status er ikke ekvivalent med dokumentert artikkel.
+
+
+### Negative regresjoner for rastertransform
+Syntetisk 1600×1200 canvas med 400×300 raster transformerer originalt `xywh=400,240,480,80` nøyaktig til `xywh=100,60,120,20` samtidig som originalankeret beholdes uendret i evidens-lokatoren. Tester blokkerer nettverk på nektet rettighet og avviser manifest/bilder med avvikende aspect ratio. Ingen full-artikkelstatus utledes av dette.
+
+
+### Native region around an anchor
+IIIF Image API 2.x støtter `/{x},{y},{w},{h}/full/0/default.jpg`. En ny bounded native ROI-pipeline prøver et inntil 1600×1600 piksel kildeområde rundt første gyldige anker, kun etter verifisert manifest-/side-ID og rettighetsbeslutning. Dette gir mye bedre tekstpiksler enn nedskalert helside, uten å laste ned hele 5841×8337-siden. Den faktiske responsen må være nøyaktig de etterspurte native pikseldimensjonene; ellers avvises den. Verifisering i live-testing før full produksjonsbruk.
+
+
+**Live feilårsak:** en komprimert helside kan være under 32 MiB, men likevel overskride 45 MP ved dekoding. Både `NBClientError.image_too_large` (bytegrense) og `NBExtractError.image_too_large` (pikselgrense) utløser nå rettighets- og manifestbundet ROI-fallback. Sjekken skjer før OCR; korrupte/ukjente medier autoriserer ikke nye bilde-URL-er. Source-origin og originale xywh beholdes separat fra rasterxywh.
+
+
+### Eksakt kildeutsnitt på original canvas
+`nb_article_crop`-belegget lagrer nå både `crop` (posisjon i hentet ROI-raster) og `source_crop` (absolutt posisjon på originalens canvas), beregnet kun for dokumentert **native, u-skalert** ROI. Ugyldig/geometrisk inkonsistent relasjon blokkerer lagring. For skalert helside settes `source_crop=null`, siden invers mapping ikke er en eksakt pikselidentitet. Originale IIIF-ankre og rasterankre er alltid separate.
+
+
+### Kildekoordinater i rapportens API og GUI
+`ReportCitation` har valgfrie `source_crop` og `ocr_confidence` felt. Kun native IIIF-crop med gyldig original canvas/rect og NB evidence-type kan vise absolutt koordinat, aldri automatisk for skalert bilde. OCR-prosent er egen diagnostikk og skal tydelig skilles fra faktaverifikasjon. Mediekortet viser koordinat bare når bildeembedding er eksplisitt tillatt.

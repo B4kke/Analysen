@@ -134,10 +134,24 @@ class ResearchPassState(BaseModel):
     enqueued_at: datetime | None = None
     started_at: datetime | None = None
     completed_at: datetime | None = None
+    heartbeat_at: datetime | None = None
+    heartbeat_status: Literal["not_applicable", "fresh", "stale", "missing", "unavailable"] = (
+        "not_applicable"
+    )
     summary: ResearchPassSummary | None = None
     error_code: str | None = None
     error_message: str | None = None
     legacy_activity: bool = False
+
+
+class ResearchRecoverRequest(BaseModel):
+    """Operator-confirmed job to recover.
+
+    The server compares this id with the current job under the case lock, so
+    recovery can never terminate a newer job the operator did not confirm.
+    """
+
+    job_id: UUID
 
 
 class InvestigationLeadRecord(BaseModel):
